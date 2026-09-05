@@ -1,0 +1,30 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+name: Source and Windows build
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  source:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: python3 tools/source_policy.py --history
+      - run: python3 tests/source_policy_tests.py
+      - run: python3 tools/package_source.py dist/OpenKenshiVR-source.zip
+  windows:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Build modern host and run software D3D11 regression tests
+        shell: pwsh
+        env:
+          OKVR_TEST_WARP: '1'
+        run: ./scripts/build.ps1

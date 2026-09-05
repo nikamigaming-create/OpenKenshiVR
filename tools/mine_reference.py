@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Local-only PE evidence. Requires Ghidrust and pefile; never executes DLLs."""
 import argparse
 import datetime

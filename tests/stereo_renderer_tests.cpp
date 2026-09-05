@@ -6,6 +6,7 @@
 #include <wrl/client.h>
 #include <array>
 #include <cstring>
+#include <cstdlib>
 #include <iostream>
 #include <stdexcept>
 #include <string>
@@ -40,7 +41,10 @@ struct Gpu {
     bool intercepted=false;
     explicit Gpu(bool hooks):intercepted(hooks) {
         D3D_FEATURE_LEVEL level=D3D_FEATURE_LEVEL_11_0;
-        check(D3D11CreateDevice(nullptr,D3D_DRIVER_TYPE_HARDWARE,nullptr,0,&level,1,D3D11_SDK_VERSION,&device,nullptr,&context),"Windowless GPU");
+        const char* warp=std::getenv("OKVR_TEST_WARP");
+        const auto driver=warp && std::strcmp(warp,"1")==0?D3D_DRIVER_TYPE_WARP:D3D_DRIVER_TYPE_HARDWARE;
+        std::cout<<(driver==D3D_DRIVER_TYPE_WARP?"Software D3D11 regression device\n":"Hardware D3D11 regression device\n");
+        check(D3D11CreateDevice(nullptr,driver,nullptr,0,&level,1,D3D11_SDK_VERSION,&device,nullptr,&context),"Windowless D3D11");
         renderer=std::make_unique<okvr::StereoRenderer>(device.Get());
         if(intercepted) {require(MH_Initialize()==MH_OK,"Initialize hooks");okvr::installD3D11Hooks(device.Get());okvr::selectStereoRenderer(context.Get(),renderer.get());}
         D3D11_VIEWPORT v{0,0,32,32,0,1};context->RSSetViewports(1,&v);

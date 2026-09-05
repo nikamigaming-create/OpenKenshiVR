@@ -1,10 +1,20 @@
 # OpenKenshiVR
 
-An independent GPL Kenshi VR project for Windows x64. It is **experimental and not yet verified as a playable mod**. The development build connects Kenshi's compositor to OpenXR, captures live MyGUI pixels, and implements stock arm posing, equipped weapon attachment, movement, melee, crossbow and contextual input paths. In-game testing is exposing rendering and native ABI defects; implementation does not mean these features have passed acceptance.
+[![License: GPL v3 or later](https://img.shields.io/badge/license-GPL--3.0--or--later-blue.svg)](LICENSE)
+[![Open source](https://img.shields.io/badge/open_source-yes-brightgreen.svg)](CONTRIBUTING.md)
+![Platform: Windows x64](https://img.shields.io/badge/platform-Windows_x64-blue.svg)
+![API: OpenXR](https://img.shields.io/badge/API-OpenXR-blue.svg)
+[![Status: experimental](https://img.shields.io/badge/status-experimental-orange.svg)](docs/acceptance.md)
+
+**An independent, open-source Kenshi VR mod under GPL-3.0-or-later.** You can inspect, modify and redistribute the project source under that license. A separately owned Kenshi installation is required; this source repository includes no game assets, game executables or reference mod binaries. See the [source distribution policy](docs/source-distribution.md).
+
+It is **experimental and not yet verified as a playable mod**. The development build connects Kenshi's compositor to OpenXR, captures live MyGUI pixels, and implements stock arm posing, equipped weapon attachment, movement, melee, crossbow and contextual input paths. In-game testing is exposing rendering and native ABI defects; implementation does not mean these features have passed acceptance.
 
 ## Build
 
 Requires Visual Studio 2022 C++ Build Tools, a Windows SDK, CMake 3.24+, Git, and internet access for pinned source dependencies.
+
+Python 3.9+ is required for source auditing and packaging. The [GitHub workflow](.github/workflows/source.yml) runs these checks and the modern Windows build after publication; it has not run on a hosted repository yet.
 
 ```powershell
 .\scripts\build.ps1
@@ -51,7 +61,7 @@ The native GUI consumer runs after MyGUI's frame event, gated until title-screen
 
 The isolated launcher supports a private copy of a save whose name starts with `okvr-test-`. It requests that save after menu initialization without desktop input. See [development setup](docs/development.md). Its opt-in capture directory accepts `capture-request.txt` and writes both final eyes plus submission metadata. Diagnostic captures perform CPU readback and must not be used for performance claims.
 
-`scripts/package-source.ps1` creates a development source archive with per-file hashes. It excludes dependencies, game assets, supplied binaries, build outputs and private evidence. Publication and the feature video are pending a working game build.
+`scripts/package-source.ps1` audits the tracked source and reachable history, then creates an archive from the exact committed Git blobs with per-file hashes. The ZIP is checked against that commit. Dependencies, game assets, supplied binaries, build outputs and private evidence are excluded. The repository is currently local; public publication and the full feature video remain pending.
 
 ## License
 

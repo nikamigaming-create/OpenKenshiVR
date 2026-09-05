@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 [CmdletBinding()]
-param([string]$GameDirectory='D:\SteamLibrary\steamapps\common\Kenshi')
+param([Parameter(Mandatory=$true)][string]$GameDirectory)
 $ErrorActionPreference='Stop'
 $project=Split-Path $PSScriptRoot -Parent
 $stage=Join-Path $project 'local\game-run'

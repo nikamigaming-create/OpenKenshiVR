@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 [CmdletBinding()]
-param([string]$GameDirectory='D:\SteamLibrary\steamapps\common\Kenshi',[string]$OutputDirectory='local\shader-audit')
+param([Parameter(Mandatory=$true)][string]$GameDirectory,[string]$OutputDirectory='local\shader-audit')
 $ErrorActionPreference='Stop'
 $project=Split-Path $PSScriptRoot -Parent
 if(![IO.Path]::IsPathRooted($OutputDirectory)) { $OutputDirectory=Join-Path $project $OutputDirectory }

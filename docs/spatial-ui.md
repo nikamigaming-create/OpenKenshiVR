@@ -18,8 +18,12 @@ The VC100 adapter identifies visible MyGUI roots and publishes bounded, pointer-
 surface descriptions across bridge ABI 8. The bottom HUD root receives its own
 layer node so it can be captured separately from other shared-layer widgets.
 Per-node draw scopes select independent GPU textures. Each native draw is issued
-once; each cropped panel is then projected into both final eye layers by one
-geometry-shader draw. Capture targets are reused and retired after inactivity.
+once. Cropped panels use a separate stereo UI depth pass followed by a color
+pass, each drawing six vertices into both final eyes. The nearest panel rectangle
+wins, matching geometric pointer selection even when creation IDs have the
+opposite order. Overlap and moving a farther panel in front have GPU regression
+coverage in both eyes. The native world still has one stereo traversal.
+Capture targets are reused and retired after inactivity.
 No CPU image transfer is used except explicitly requested diagnostic capture.
 Drag previews and tooltips use their owning panel's pixel scale and placement.
 The drag icon's position comes from the VR hit rather than the game's desktop

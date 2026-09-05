@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 [CmdletBinding()]
-param([string]$GamePath='D:\SteamLibrary\steamapps\common\Kenshi',
+param([Parameter(Mandatory=$true)][string]$GamePath,
       [string]$WindowsSdk='C:\Program Files (x86)\Microsoft SDKs\Windows\v7.1A')
 $ErrorActionPreference='Stop'
 $project=Split-Path $PSScriptRoot -Parent

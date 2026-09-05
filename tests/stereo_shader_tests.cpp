@@ -37,9 +37,12 @@ struct Gpu {
     std::vector<ComPtr<ID3D11ShaderResourceView>> views;
     Gpu() {
         D3D_FEATURE_LEVEL requested=D3D_FEATURE_LEVEL_11_0,actual{};
-        HRESULT hr=D3D11CreateDevice(nullptr,D3D_DRIVER_TYPE_HARDWARE,nullptr,D3D11_CREATE_DEVICE_DEBUG,&requested,1,D3D11_SDK_VERSION,&device,&actual,&context);
+        char warp[8]{};GetEnvironmentVariableA("OKVR_TEST_WARP",warp,sizeof(warp));
+        const auto driver=std::strcmp(warp,"1")==0?D3D_DRIVER_TYPE_WARP:D3D_DRIVER_TYPE_HARDWARE;
+        std::cout<<(driver==D3D_DRIVER_TYPE_WARP?"Software D3D11 regression device\n":"Hardware D3D11 regression device\n");
+        HRESULT hr=D3D11CreateDevice(nullptr,driver,nullptr,D3D11_CREATE_DEVICE_DEBUG,&requested,1,D3D11_SDK_VERSION,&device,&actual,&context);
         if(hr==DXGI_ERROR_SDK_COMPONENT_MISSING)
-            hr=D3D11CreateDevice(nullptr,D3D_DRIVER_TYPE_HARDWARE,nullptr,0,&requested,1,D3D11_SDK_VERSION,&device,&actual,&context);
+            hr=D3D11CreateDevice(nullptr,driver,nullptr,0,&requested,1,D3D11_SDK_VERSION,&device,&actual,&context);
         check(hr,"Headless D3D11 device");
         device.As(&messages);
         D3D11_TEXTURE2D_DESC td{}; td.Width=width;td.Height=width;td.MipLevels=1;td.ArraySize=2;td.Format=DXGI_FORMAT_R8G8B8A8_UNORM;td.SampleDesc.Count=1;td.BindFlags=D3D11_BIND_RENDER_TARGET;

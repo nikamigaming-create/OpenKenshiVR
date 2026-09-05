@@ -1,0 +1,44 @@
+# Source distribution
+
+The OpenKenshiVR project code is **GPL-3.0-or-later**. `LICENSE` contains the
+license text; SPDX headers identify project source files. Third-party notices
+and pinned dependency origins are recorded in `THIRD_PARTY.md` and `licenses/`.
+Badges describe the license, target platform and experimental status; they are
+not certification or evidence of gameplay readiness.
+
+This repository distributes source, build scripts, synthetic tests, configuration
+templates, documentation and license notices. Kenshi and its assets remain in
+the player's separately owned installation. Windows SDKs, Microsoft compilers
+and engine runtime libraries are external build/runtime requirements, and are
+not included in our source package. The mod is not a standalone open engine and
+is not affiliated with or endorsed by Lo-Fi Games or the reference mod author.
+
+## Package boundary
+
+`local/`, `.deps/`, `build/`, `dist/`, supplied reference DLLs/configuration,
+game data, saves, extracted shaders, images, videos and raw reverse-engineering
+output are excluded. `tools/source_policy.py` checks all tracked files and can
+check every reachable Git commit. It rejects unapproved paths, links, submodules,
+binary content, oversized files, missing source notices and common credential
+patterns. It does not inspect or upload the ignored local game installation.
+
+The source packager requires committed changes and reads the exact Git blobs.
+It never recursively copies a working directory. Its manifest records the Git
+commit, file sizes and SHA-256 hashes. After writing, the ZIP is checked against
+both its manifest and that commit. Untracked local files cannot enter the archive.
+
+These checks enforce a distribution boundary; a human provenance review is still
+needed for source contributions. Renaming copied proprietary code to `.cpp` does
+not grant permission to distribute it. Project implementation must remain
+independently written or come from documented compatible open-source sources.
+
+## Releases
+
+Source packages can be published as experimental work with their limitations
+clearly stated. For a future binary release, provide the exact corresponding
+project and applicable dependency source, build scripts and notices alongside
+the binaries; follow the [GPL's source distribution requirements](https://www.gnu.org/licenses/gpl-3.0.html#section6).
+Do not ship the original game's executable, assets or another mod's binaries.
+
+The current repository is local. A public repository URL and hosted CI status
+will be added after publication. No hosted build or headset-pass badge is claimed.
