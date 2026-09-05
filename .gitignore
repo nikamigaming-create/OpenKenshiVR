@@ -1,0 +1,14 @@
+.deps/
+build/
+local/
+dist/
+*.dll
+*.exe
+*.pdb
+*.lib
+*.exp
+*.obj
+*.log
+/KenshiVR.mod
+/RE_Kenshi.json
+__pycache__/

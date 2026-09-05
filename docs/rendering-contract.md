@@ -1,0 +1,100 @@
+# Rendering contract
+
+The target is Windows x64, D3D11 and OpenXR. Single-pass stereo means one game/scene traversal for both eyes. Kenshi's deferred lighting and postprocessing still require multiple GPU stages.
+
+## Working prototype
+
+The simulator probe obtains one OpenXR swapchain with two array layers. One instanced draw writes distinct eye transforms using `SV_RenderTargetArrayIndex` in the vertex shader. Both projection views submit the same swapchain with array indices 0 and 1. Images are rendered directly; the frame path performs no per-eye texture copy or CPU image readback. Optional final-frame captures deliberately perform readback for inspection.
+
+Geometry is uploaded once into an immutable buffer. A 272-byte constant block updates both view-projection matrices and both tracked hand transforms. Eight asynchronous query slots measure GPU work without blocking on query completion. The prototype requires `VPAndRTArrayIndexFromAnyShaderFeedingRasterizer`; unsupported hardware fails explicitly.
+
+Sources: [Microsoft D3D11 options](https://learn.microsoft.com/en-us/windows/win32/api/d3d11/ns-d3d11-d3d11_feature_data_d3d11_options3), [OpenXR specification](https://registry.khronos.org/OpenXR/specs/1.1/html/xrspec.html).
+
+## Kenshi integration
+
+The DXBC converter is a tested building block. It generates a geometry shader
+from the original vertex output signature, copies each triangle to two eye layers,
+and applies `eyeVP * inverse(centerVP)` for world draws. Screen-space draws keep
+their clip coordinates. Original vertex work executes once per original vertex
+invocation; the geometry stage duplicates primitives on the GPU. Actual game
+cost must be measured before choosing the final stereo path.
+
+Pixel variants convert 2D sampling to array sampling. A per-draw mask chooses the
+eye layer for stereo resources and layer zero for shared resources. Original mip
+selection, 2D dimension semantics, resource swizzles and immediate-constant bits
+are preserved. GPU tests check these operations and separate depth occlusion.
+The installed corpus passed GPU creation for all 143 compilable programs.
+Triangle geometry and 32 texture slots are the current conversion scope;
+programmable-offset gathers, existing geometry/tessellation stages, clip/cull
+distances and broader resource types need explicit adapters. The converter is
+connected to the game's draw calls, with unsupported frames rejected explicitly.
+
+The pixel variant must use the eye register/component reflected from its producing
+geometry shader. Cache variants by original pixel shader **and** this binding.
+Choosing an eye register from the pixel shader alone silently selected the wrong
+layer for a no-input pixel shader; the GPU regression now covers that case and
+texture slot 31. Unused pixel signature entries are removed when they occupy the
+eye input, and rasterizer front-face inputs are relocated. Used varying collisions
+still fail explicitly. GPU tests exercise both supported collision cases.
+
+The installed game's compositor definitions show geometry buffers, lighting, water, fog, particles, HDR and GUI stages. A correct port must carry the eye index through the affected render targets, depth targets, shader resource views and postprocessing samples. Replaying the full compositor twice would violate the requested design and is not included.
+
+The native plugin hooks compositor/workspace calls and discovers the DXGI swapchain.
+Supported frames render into two-layer color/depth resources. One GPU array copy
+transfers the final image into OpenXR, and one layer copy updates the desktop
+mirror. The separate synthetic probe's zero-copy path is not the game's copy cost.
+Public OGRE exports are resolved through an opaque x64 interface; no STL object or
+allocator crosses compiler runtimes. KenshiLib calls use a separate VC100 adapter.
+Its bounded render audit has recorded loaded-game scene/quad targets and shaders.
+
+MyGUI binds directly outside object scopes, so vertex-program binding observations
+route its draws into a dedicated surface. A single geometry-stage panel draw puts
+those live pixels in both eyes. Ray interaction uses that panel's same pose and
+dimensions. A neutral surround is used for menu-only frames; the desktop mirror
+must never become its own menu background. XR and native GUI consumption start
+after title-screen construction, because construction-time renders can rebuild fonts.
+
+Native frame captures also showed that Kenshi issues its main deferred light
+outside compositor scene/quad scopes. The observed `Deferred_VP` plus
+`Deferred_MainLight_*` programs therefore receive an explicit screen-pass route;
+local light volumes receive the world route. Leaving the main light shared made
+it sample flat geometry buffers after geometry writes had moved to eye arrays.
+Shadow construction remains shared.
+
+The center projection must be `getProjectionMatrixWithRSDepth()`, matching
+OGRE's right-handed shader auto-parameters with D3D depth. The API-specific
+`getProjectionMatrixRS()` can reverse handedness and cannot be combined with the
+unmodified shader view matrix. This distinction is documented in the SDK's
+`OgreFrustum.h` and the [OGRE projection API](https://ogrecave.github.io/ogre/api/1.10/class_ogre_1_1_frustum.html).
+
+Remaining rendering work:
+
+1. Profile an actual game frame and classify eye-dependent targets versus shared shadow, animation, asset and simulation work.
+2. Verify the implemented array targets, stereo shader variants and union culling in actual opaque/skinned scenes.
+3. Correct and verify per-eye position reconstruction in deferred lighting, reflections, water, fog, transparency and postprocessing.
+4. Verify the live GUI surface and matching pointer through every blocking menu and restore unobstructed gameplay.
+5. Measure CPU traversal, GPU stage time and memory bandwidth on matched game scenes. Report simulator and game measurements separately.
+
+## Acceptance
+
+- Both eye poses, projection matrices, held-item transforms and layers must use the same predicted XR frame.
+- No successful frame may contain one stale eye. An incomplete frame submits zero layers.
+- Both eyes must show depth-correct occlusion and tracked motion; different images alone do not establish correctness.
+- No CPU texture round trip in the shipping frame path. No resource rebuild, mesh search or shader compilation in steady-state frames.
+- GPU measurements of the synthetic probe are not a Kenshi FPS prediction.
+
+## Private diagnostics
+
+`run-game.ps1` enables opt-in capture in `local/game-run/captures`.
+Create `capture-request.txt` there to save both actual final eyes after submission;
+`latest.json` identifies the process, frame, filenames and native readiness flags.
+Readiness flags alone do not certify visible hands or a weapon.
+
+Create `render-request.txt` to record one frame's draw routing and bounded raw
+screen-pass inputs, outputs, original shaders and constant buffers. The capture
+is capped at 24 unique screen-program pairs and 256 MiB. This readback stalls the
+GPU and must not be used for performance measurements. Run
+`python scripts/inspect-render-capture.py <capture-directory>` with NumPy/Pillow
+to inspect supported buffer formats. These intermediate images are explicitly
+diagnostic and must never substitute for final submitted-eye evidence. Captures
+contain locally owned game data and remain outside public source packages.

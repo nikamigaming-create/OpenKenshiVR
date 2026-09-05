@@ -1,0 +1,166 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Each native window keeps its own draw scope and native widget hit testing.
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#include <map>
+#include <set>
+#include <string>
+#include <algorithm>
+#include <cstdio>
+#include <mygui/MyGUI_Gui.h>
+#include <mygui/MyGUI_LayerManager.h>
+#include <mygui/MyGUI_LayerNode.h>
+#include <mygui/MyGUI_RenderManager.h>
+#include <core/Functions.h>
+#include "ui_surfaces.hpp"
+namespace okvr_game {
+namespace {
+struct Record {
+    MyGUI::Widget* widget;MyGUI::ILayerNode* node;std::string originalLayer,name;
+    OkvrUiSurfaceInfo info;bool visible,moved;
+    Record():widget(0),node(0),visible(false),moved(false){memset(&info,0,sizeof(info));}
+};
+std::map<MyGUI::Widget*,Record> records;
+std::map<MyGUI::ILayerNode*,uint64_t> nodes;
+uint64_t nextId=1;
+SRWLOCK snapshotLock=SRWLOCK_INIT;
+SRWLOCK nodeLock=SRWLOCK_INIT;
+OkvrUiSurfaceInfo snapshot[OKVR_MAX_UI_SURFACES];unsigned snapshotCount=0;
+void (*scope)(uint64_t)=0;void (*note)(const char*)=0;
+void (*renderOriginal)(MyGUI::LayerNode*,MyGUI::IRenderTarget*,bool)=0;
+MyGUI::Widget* (*pickOriginal)(MyGUI::LayerManager*,int,int)=0;
+void (*unlinkOriginal)(MyGUI::LayerManager*,MyGUI::Widget*)=0;
+__declspec(thread) uint64_t drawing=0;
+__declspec(thread) MyGUI::Widget* selected=0;
+bool suspended=false;
+bool reattaching=false;
+
+void render(MyGUI::LayerNode* self,MyGUI::IRenderTarget* target,bool update) {
+    const uint64_t previous=drawing;
+    AcquireSRWLockShared(&nodeLock);
+    std::map<MyGUI::ILayerNode*,uint64_t>::const_iterator found=nodes.find(self);
+    if(found!=nodes.end())drawing=found->second;
+    ReleaseSRWLockShared(&nodeLock);
+    if(scope)scope(drawing);
+    try {renderOriginal(self,target,update);}catch(...){drawing=previous;if(scope)scope(previous);throw;}
+    drawing=previous;if(scope)scope(previous);
+}
+MyGUI::Widget* pick(MyGUI::LayerManager* self,int x,int y) {
+    if(!selected)return pickOriginal(self,x,y);
+    MyGUI::ILayerItem* hit=static_cast<MyGUI::ILayerItem*>(selected)->getLayerItemByPoint(x,y);
+    return hit?dynamic_cast<MyGUI::Widget*>(hit):0;
+}
+void unlink(MyGUI::LayerManager* self,MyGUI::Widget* widget) {
+    std::map<MyGUI::Widget*,Record>::iterator found=records.find(widget);
+    if(found!=records.end() && !reattaching){AcquireSRWLockExclusive(&nodeLock);nodes.erase(found->second.node);ReleaseSRWLockExclusive(&nodeLock);records.erase(found);}
+    if(selected==widget)selected=0;
+    unlinkOriginal(self,widget);
+}
+bool endsWith(const std::string& text,const char* suffix) {
+    const size_t size=strlen(suffix);return text.size()>=size && text.compare(text.size()-size,size,suffix)==0;
+}
+bool childNamed(MyGUI::Widget* root,const char* suffix) {
+    MyGUI::EnumeratorWidgetPtr child=root->getEnumerator();
+    while(child.next())if(endsWith(child.current()->getName(),suffix))return true;
+    return false;
+}
+void copyRect(OkvrUiSurfaceInfo& info,const MyGUI::IntCoord& rect,int width,int height) {
+    info.x=std::max(0,rect.left);info.y=std::max(0,rect.top);
+    info.width=std::max(0,std::min(width,rect.left+rect.width)-info.x);
+    info.height=std::max(0,std::min(height,rect.top+rect.height)-info.y);
+}
+}
+bool initializeUiSurfaces(void (*callback)(uint64_t),void (*logger)(const char*)) {
+    scope=callback;note=logger;
+    HMODULE module=GetModuleHandleW(L"MyGUIEngine_x64.dll");if(!module)return false;
+    struct Entry {const char* name;void* hook;void** original;};
+    Entry entries[]={
+        {"?renderToTarget@LayerNode@MyGUI@@UEAAXPEAVIRenderTarget@2@_N@Z",reinterpret_cast<void*>(render),reinterpret_cast<void**>(&renderOriginal)},
+        {"?getWidgetFromPoint@LayerManager@MyGUI@@QEAAPEAVWidget@2@HH@Z",reinterpret_cast<void*>(pick),reinterpret_cast<void**>(&pickOriginal)},
+        {"?_unlinkWidget@LayerManager@MyGUI@@EEAAXPEAVWidget@2@@Z",reinterpret_cast<void*>(unlink),reinterpret_cast<void**>(&unlinkOriginal)}
+    };
+    for(unsigned i=0;i<3;++i) {
+        if(*entries[i].original)continue;
+        FARPROC address=GetProcAddress(module,entries[i].name);
+        if(!address){if(note)note(entries[i].name);return false;}
+        if(KenshiLib::AddHook(reinterpret_cast<void*>(address),entries[i].hook,entries[i].original)!=KenshiLib::SUCCESS)return false;
+    }
+    return true;
+}
+void restoreUiSurfaces() {
+    MyGUI::LayerManager* layers=MyGUI::LayerManager::getInstancePtr();
+    reattaching=true;
+    if(layers)for(std::map<MyGUI::Widget*,Record>::iterator i=records.begin();i!=records.end();++i) {
+        Record& record=i->second;
+        if(record.moved && layers->isExist(record.originalLayer))layers->attachToLayerNode(record.originalLayer,record.widget);
+    }
+    reattaching=false;records.clear();AcquireSRWLockExclusive(&nodeLock);nodes.clear();ReleaseSRWLockExclusive(&nodeLock);selected=0;
+    AcquireSRWLockExclusive(&snapshotLock);snapshotCount=0;ReleaseSRWLockExclusive(&snapshotLock);
+}
+void updateUiSurfaces(bool inGame,bool loading,uint64_t pointerTarget) {
+    if(!inGame || loading) {if(!suspended)restoreUiSurfaces();suspended=true;return;}
+    suspended=false;
+    MyGUI::Gui* gui=MyGUI::Gui::getInstancePtr();MyGUI::LayerManager* layers=MyGUI::LayerManager::getInstancePtr();
+    MyGUI::RenderManager* render=MyGUI::RenderManager::getInstancePtr();
+    if(!gui || !layers || !render)return;
+    const MyGUI::IntSize size=render->getViewSize();
+    OkvrUiSurfaceInfo next[OKVR_MAX_UI_SURFACES];unsigned count=0;
+    std::set<MyGUI::Widget*> seen;std::map<MyGUI::ILayerNode*,uint64_t> nextNodes;
+    MyGUI::EnumeratorWidgetPtr roots=gui->getEnumerator();
+    while(roots.next()) {
+        MyGUI::Widget* root=roots.current();if(!root)continue;seen.insert(root);
+        if(!root->getVisible()) {std::map<MyGUI::Widget*,Record>::iterator i=records.find(root);if(i!=records.end())i->second.visible=false;continue;}
+        MyGUI::ILayer* layer=root->getLayer();if(!layer)continue;
+        const std::string layerName=records.count(root) && records[root].moved?records[root].originalLayer:layer->getName();
+        const bool wrist=childNamed(root,"ShortcutsPanel");
+        MyGUI::IntCoord rect=root->getAbsoluteCoord();
+        // The owned InventoryItem layout uses Info, with an ItemImage child.
+        // Info also holds actual message windows, which retain independent poses.
+        const bool dragImage=layerName=="DragAndDrop" || (layerName=="Info" && childNamed(root,"ItemImage"));
+        const bool adornment=layerName=="ToolTip" || dragImage;
+        const bool window=adornment || wrist || layerName=="Window" || layerName=="Popup" || layerName=="Modal" || layerName=="Overlapped" || layerName=="MiddleFront" || layerName=="Dialog" || layerName=="Info";
+        if(!window)continue;
+        Record& record=records[root];
+        if(!record.visible || record.name!=root->getName()) {
+            record.info.id=nextId++;record.name=root->getName();
+            if(note){char text[400];sprintf_s(text,"UI surface %llu opened: %s type=%s layer=%s rect=%d,%d,%d,%d adornment=%u",record.info.id,record.name.c_str(),root->getTypeName().c_str(),layerName.c_str(),rect.left,rect.top,rect.width,rect.height,unsigned(adornment));note(text);}
+        }
+        record.widget=root;record.visible=true;record.info.kind=wrist?OKVR_SURFACE_WRIST:dragImage?OKVR_SURFACE_DRAG:adornment?OKVR_SURFACE_ADORNMENT:OKVR_SURFACE_WINDOW;
+        record.info.ownerId=adornment?pointerTarget:0;
+        if((wrist || layerName=="ToolTip" || layerName=="DragAndDrop") && !record.moved) {
+            record.originalLayer=layerName;reattaching=true;layers->attachToLayerNode("Window",root);reattaching=false;record.moved=true;
+        }
+        record.node=root->getLayerNode();
+        if(wrist) {
+            int top=size.height;
+            MyGUI::EnumeratorWidgetPtr children=root->getEnumerator();
+            while(children.next())if(children.current()->getVisible()) {
+                const MyGUI::IntCoord child=children.current()->getAbsoluteCoord();
+                if(child.top>=size.height*3/5 && child.width>0 && child.height>0)top=std::min(top,child.top);
+            }
+            rect=MyGUI::IntCoord(0,top,size.width,size.height-top);
+        }
+        copyRect(record.info,rect,size.width,size.height);
+        strncpy_s(record.info.name,record.name.c_str(),_TRUNCATE);
+        if(record.node && record.info.width>0 && record.info.height>0 && count<OKVR_MAX_UI_SURFACES) {
+            nextNodes[record.node]=record.info.id;next[count++]=record.info;
+        }
+    }
+    for(std::map<MyGUI::Widget*,Record>::iterator i=records.begin();i!=records.end();) {
+        if(!seen.count(i->first)){std::map<MyGUI::Widget*,Record>::iterator dead=i++;records.erase(dead);}else ++i;
+    }
+    AcquireSRWLockExclusive(&nodeLock);nodes.swap(nextNodes);ReleaseSRWLockExclusive(&nodeLock);
+    AcquireSRWLockExclusive(&snapshotLock);snapshotCount=count;memcpy(snapshot,next,count*sizeof(next[0]));ReleaseSRWLockExclusive(&snapshotLock);
+}
+void readUiSurfaces(OkvrGameState& output) {
+    AcquireSRWLockShared(&snapshotLock);output.uiSurfaceCount=snapshotCount;memcpy(output.uiSurfaces,snapshot,snapshotCount*sizeof(snapshot[0]));ReleaseSRWLockShared(&snapshotLock);
+}
+bool selectUiSurface(uint64_t id) {
+    selected=0;if(!id)return true;
+    for(std::map<MyGUI::Widget*,Record>::iterator i=records.begin();i!=records.end();++i)
+        if(i->second.info.id==id && i->second.visible && i->first->getVisible()){selected=i->first;return true;}
+    return false;
+}
+void clearUiSurfaceSelection(){selected=0;}
+}

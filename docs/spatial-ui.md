@@ -1,0 +1,65 @@
+# Spatial native UI
+
+The requested layout puts Kenshi's bottom HUD on the right forearm. Inventory,
+stats, dialogue and other native windows appear as separate panels in front of
+the player. Floating panels retain their world position until the native window
+closes. B does not dismiss them.
+
+The left controller points at the right-arm display. Either controller can point
+at floating windows. Trigger operates native widgets, including item dragging;
+primary performs the contextual mouse action. Grip moves a floating panel in
+position and orientation; releasing it anchors the panel at that location.
+Native X/Y inventory and stats shortcuts remain available. Dialogue shortcuts
+are consumed by dialogue rather than also opening a menu.
+
+## Implementation
+
+The VC100 adapter identifies visible MyGUI roots and publishes bounded, pointer-free
+surface descriptions across bridge ABI 8. The bottom HUD root receives its own
+layer node so it can be captured separately from other shared-layer widgets.
+Per-node draw scopes select independent GPU textures. Each native draw is issued
+once; each cropped panel is then projected into both final eye layers by one
+geometry-shader draw. Capture targets are reused and retired after inactivity.
+No CPU image transfer is used except explicitly requested diagnostic capture.
+Drag previews and tooltips use their owning panel's pixel scale and placement.
+The drag icon's position comes from the VR hit rather than the game's desktop
+mouse sample; its texture remains the native item image.
+
+Pointer coordinates map through each crop into the game's native widget space.
+Hit testing is restricted to the chosen root, allowing two windows that overlap
+in native screen coordinates to be operated independently in 3D. A continuous
+item drag retains its controller and mouse capture when entering another panel.
+Lost tracking, focus, stale input or closed windows release owned input. No OS
+mouse or keyboard injection is used.
+
+Floating transforms are stored in absolute game coordinates. They are converted
+back into tracking space using the current render frame's origin. The right-arm
+display uses the same tracked grip sample as the current frame. The mount offset
+is a calibration value; it is not evidence that the current arm mesh is correct.
+An idle HUD or open inventory does not block walking. Pointing at or manipulating
+UI temporarily reserves the relevant actions; dialogue and modal game states
+retain their normal restrictions.
+
+## Verification boundary
+
+Automated checks cover crop mapping, input cancellation, cross-window drag,
+world anchoring under translation and rotation, grip movement and release,
+native-window lifetime, independent GPU capture and stereo composition.
+These checks do not establish in-game widget ABI correctness, wrist readability,
+physical headset alignment, all native window classes, or playable hands/weapons.
+Those require current final-eye captures and interaction tests in the game.
+
+## Reference observations
+
+The author's [Kenshi VR Mod trailer](https://www.youtube.com/watch?v=cn_Zv_rzUpE)
+was visually sampled in the browser. Around 0:15 it shows native inventory and
+loot grids with the bottom HUD; around 0:25, construction geometry; around 0:50
+to 1:05, melee encounters with a visible blade and simple hand geometry. These
+samples do not prove every weapon or interaction works. The arm layout above
+is the user's requested design, rather than a claim about the trailer.
+
+The [author's mod page](https://www.nexusmods.com/kenshi/mods/2114) describes
+controller UI and physical melee and lists limitations, including ranged
+weapons. Static inspection of the supplied x64 DLLs supports a feature inventory,
+but does not recover a buildable original project or prove runtime behavior.
+Private binary analysis remains outside the source package.

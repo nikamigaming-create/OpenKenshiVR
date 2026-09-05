@@ -1,0 +1,201 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "okvr/stereo_renderer.hpp"
+#include "okvr/d3d_hooks.hpp"
+#include <MinHook.h>
+#include <d3dcompiler.h>
+#include <wrl/client.h>
+#include <array>
+#include <cstring>
+#include <iostream>
+#include <stdexcept>
+#include <string>
+using Microsoft::WRL::ComPtr;
+namespace {
+void require(bool value,const char* message) {if(!value) throw std::runtime_error(message);}
+void check(HRESULT value,const char* message) {if(FAILED(value)) throw std::runtime_error(std::string(message)+": "+std::to_string(static_cast<unsigned>(value)));}
+ComPtr<ID3DBlob> compile(const char* source,const char* target) {
+    ComPtr<ID3DBlob> code,error;auto hr=D3DCompile(source,strlen(source),"independent compositor fixture",nullptr,nullptr,"main",target,D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&code,&error);
+    if(FAILED(hr)) throw std::runtime_error(error?static_cast<const char*>(error->GetBufferPointer()):"Compile fixture");return code;
+}
+const char* full=R"(
+struct Out{float4 position:SV_POSITION;float2 uv:TEXCOORD;};
+Out main(uint id:SV_VertexID){Out o;o.uv=float2((id<<1)&2,id&2);o.position=float4(o.uv*float2(2,-2)+float2(-1,1),.5,1);return o;})";
+const char* smallTriangle=R"(
+struct Out{float4 position:SV_POSITION;float2 uv:TEXCOORD;};
+Out main(uint id:SV_VertexID){float2 p[3]={float2(-.2,-.2),float2(0,.2),float2(.2,-.2)};Out o;o.position=float4(p[id],.5,1);o.uv=p[id];return o;})";
+const char* red="float4 main():SV_TARGET{return float4(1,0,0,1);}";
+const char* green="float4 main():SV_TARGET{return float4(0,1,0,1);}";
+const char* blue="float4 main():SV_TARGET{return float4(0,0,1,1);}";
+const char* post=R"(Texture2D image:register(t0);SamplerState nearest:register(s0);float4 main(float4 p:SV_POSITION,float2 uv:TEXCOORD):SV_TARGET{return image.Sample(nearest,uv);})";
+struct Surface {
+    ComPtr<ID3D11Texture2D> texture;
+    ComPtr<ID3D11RenderTargetView> rtv;
+    ComPtr<ID3D11DepthStencilView> dsv;
+    ComPtr<ID3D11ShaderResourceView> srv;
+};
+struct Gpu {
+    ComPtr<ID3D11Device> device;ComPtr<ID3D11DeviceContext> context;
+    std::unique_ptr<okvr::StereoRenderer> renderer;
+    unsigned calls=0;
+    bool intercepted=false;
+    explicit Gpu(bool hooks):intercepted(hooks) {
+        D3D_FEATURE_LEVEL level=D3D_FEATURE_LEVEL_11_0;
+        check(D3D11CreateDevice(nullptr,D3D_DRIVER_TYPE_HARDWARE,nullptr,0,&level,1,D3D11_SDK_VERSION,&device,nullptr,&context),"Windowless GPU");
+        renderer=std::make_unique<okvr::StereoRenderer>(device.Get());
+        if(intercepted) {require(MH_Initialize()==MH_OK,"Initialize hooks");okvr::installD3D11Hooks(device.Get());okvr::selectStereoRenderer(context.Get(),renderer.get());}
+        D3D11_VIEWPORT v{0,0,32,32,0,1};context->RSSetViewports(1,&v);
+        D3D11_RASTERIZER_DESC r{};r.FillMode=D3D11_FILL_SOLID;r.CullMode=D3D11_CULL_NONE;r.DepthClipEnable=true;
+        ComPtr<ID3D11RasterizerState> raster;check(device->CreateRasterizerState(&r,&raster),"Rasterizer");context->RSSetState(raster.Get());
+        D3D11_SAMPLER_DESC s{};s.Filter=D3D11_FILTER_MIN_MAG_MIP_POINT;s.AddressU=s.AddressV=s.AddressW=D3D11_TEXTURE_ADDRESS_CLAMP;s.MaxLOD=D3D11_FLOAT32_MAX;
+        ComPtr<ID3D11SamplerState> sampler;check(device->CreateSamplerState(&s,&sampler),"Sampler");auto sp=sampler.Get();context->PSSetSamplers(0,1,&sp);
+        context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    }
+    ~Gpu() {if(intercepted) {okvr::endStereoHooks();okvr::selectStereoRenderer(nullptr,nullptr);okvr::stopD3D11Hooks();MH_Uninitialize();}}
+    Surface surface(bool depth=false) {
+        Surface result;D3D11_TEXTURE2D_DESC d{};d.Width=d.Height=32;d.MipLevels=d.ArraySize=1;d.SampleDesc.Count=1;d.Format=depth?DXGI_FORMAT_D32_FLOAT:DXGI_FORMAT_R8G8B8A8_UNORM;
+        d.BindFlags=depth?D3D11_BIND_DEPTH_STENCIL:D3D11_BIND_RENDER_TARGET|D3D11_BIND_SHADER_RESOURCE;
+        check(device->CreateTexture2D(&d,nullptr,&result.texture),"Original mono target");
+        if(depth) check(device->CreateDepthStencilView(result.texture.Get(),nullptr,&result.dsv),"Original mono depth");
+        else {check(device->CreateRenderTargetView(result.texture.Get(),nullptr,&result.rtv),"Original mono RTV");check(device->CreateShaderResourceView(result.texture.Get(),nullptr,&result.srv),"Original mono SRV");}
+        return result;
+    }
+    void shaders(const char* vsSource,const char* psSource) {
+        auto vc=compile(vsSource,"vs_4_0"),pc=compile(psSource,"ps_4_0");
+        ComPtr<ID3D11VertexShader> v;ComPtr<ID3D11PixelShader> p;
+        check(device->CreateVertexShader(vc->GetBufferPointer(),vc->GetBufferSize(),nullptr,&v),"Original VS");
+        check(device->CreatePixelShader(pc->GetBufferPointer(),pc->GetBufferSize(),nullptr,&p),"Original PS");
+        if(!intercepted) {okvr::rememberShader(v.Get(),vc->GetBufferPointer(),vc->GetBufferSize());okvr::rememberShader(p.Get(),pc->GetBufferPointer(),pc->GetBufferSize());}
+        context->VSSetShader(v.Get(),nullptr,0);context->PSSetShader(p.Get(),nullptr,0);
+    }
+    void clear(Surface& surface,const float* color=nullptr) {
+        const float zero[4]{};if(!color) color=zero;
+        if(surface.rtv) {context->ClearRenderTargetView(surface.rtv.Get(),color);if(!intercepted) renderer->cleared(surface.rtv.Get(),color);}
+        else {context->ClearDepthStencilView(surface.dsv.Get(),D3D11_CLEAR_DEPTH,1,0);if(!intercepted) renderer->cleared(surface.dsv.Get(),D3D11_CLEAR_DEPTH,1,0);}
+    }
+    void target(Surface& s,Surface* depth=nullptr) {
+        ID3D11ShaderResourceView* empty=nullptr;context->PSSetShaderResources(0,1,&empty);
+        auto rt=s.rtv.Get();context->OMSetRenderTargets(1,&rt,depth?depth->dsv.Get():nullptr);
+    }
+    void begin(float shift=0,float depth=0) {
+        okvr::Mat4 transforms[2]{};
+        for(unsigned eye=0;eye<2;++eye) {for(unsigned i=0;i<4;++i) transforms[eye].m[i][i]=1;transforms[eye].m[0][3]=eye?shift:-shift;transforms[eye].m[2][3]=eye?-depth:depth;}
+        renderer->beginFrame(transforms);
+        if(intercepted) okvr::beginStereoHooks();
+    }
+    void draw(okvr::StereoPass pass) {
+        ComPtr<ID3D11PixelShader> before,after;ComPtr<ID3D11RenderTargetView> rtBefore,rtAfter;
+        context->PSGetShader(&before,nullptr,nullptr);context->OMGetRenderTargets(1,&rtBefore,nullptr);
+        if(intercepted) {okvr::setStereoPass(pass);++calls;context->Draw(3,0);if(okvr::stereoHooksFailed()) throw std::runtime_error(okvr::stereoHooksFailure());}
+        else renderer->draw(pass,[](void* raw) {auto self=static_cast<Gpu*>(raw);++self->calls;self->context->Draw(3,0);},this);
+        context->PSGetShader(&after,nullptr,nullptr);context->OMGetRenderTargets(1,&rtAfter,nullptr);
+        require(before==after && rtBefore==rtAfter,"Original engine state not restored after draw");
+        ComPtr<ID3D11GeometryShader> gs;context->GSGetShader(&gs,nullptr,nullptr);require(!gs,"Stereo GS leaked into original engine state");
+    }
+    uint32_t pixel(ID3D11Texture2D* texture,unsigned eye,unsigned x,unsigned y) {
+        require(texture!=nullptr,"Expected current stereo output");D3D11_TEXTURE2D_DESC d{};texture->GetDesc(&d);require(eye<d.ArraySize,"Readback eye exists");
+        d.BindFlags=0;d.MiscFlags=0;d.Usage=D3D11_USAGE_STAGING;d.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+        ComPtr<ID3D11Texture2D> readback;check(device->CreateTexture2D(&d,nullptr,&readback),"Verification-only staging texture");
+        context->CopyResource(readback.Get(),texture);D3D11_MAPPED_SUBRESOURCE map{};const auto sub=D3D11CalcSubresource(0,eye,d.MipLevels);
+        check(context->Map(readback.Get(),sub,D3D11_MAP_READ,0,&map),"Verification-only readback");
+        auto value=*reinterpret_cast<uint32_t*>(static_cast<uint8_t*>(map.pData)+y*map.RowPitch+x*4);context->Unmap(readback.Get(),sub);return value;
+    }
+    void expect(Surface& s,unsigned eye,unsigned x,unsigned y,uint32_t expected,const char* why) {
+        auto actual=pixel(renderer->stereoTexture(s.texture.Get()),eye,x,y);
+        if(actual!=expected) {std::cerr<<why<<" eye "<<eye<<" actual "<<std::hex<<actual<<" expected "<<expected<<std::dec<<'\n';throw std::runtime_error(why);}
+    }
+};
+}
+int main(int argc,char** argv) {
+    try {
+        Gpu g(argc==2 && std::string(argv[1])=="--hooks");auto geometry=g.surface(),depth=g.surface(true),lighting=g.surface(),history=g.surface();
+        g.begin(.5f);g.clear(geometry);g.clear(depth);g.target(geometry,&depth);g.shaders(smallTriangle,red);g.draw(okvr::StereoPass::World);
+        g.expect(geometry,0,8,16,0xff0000ff,"World left layer");g.expect(geometry,1,24,16,0xff0000ff,"World right layer");
+        g.expect(geometry,0,24,16,0,"Left eye has separate geometry");g.expect(geometry,1,8,16,0,"Right eye has separate geometry");
+        g.clear(lighting);g.target(lighting);auto srv=geometry.srv.Get();g.context->PSSetShaderResources(0,1,&srv);g.shaders(full,post);g.draw(okvr::StereoPass::Screen);
+        g.expect(lighting,0,8,16,0xff0000ff,"Postprocess follows left GBuffer");g.expect(lighting,1,24,16,0xff0000ff,"Postprocess follows right GBuffer");
+        g.expect(lighting,0,24,16,0,"Postprocess does not mix eye layers");g.expect(lighting,1,8,16,0,"Postprocess does not repeat left eye");
+        require(g.calls==2 && g.renderer->stats().draws==2,"Exactly one original invocation per world and postprocess draw");
+        g.context->CopyResource(history.texture.Get(),lighting.texture.Get());if(!g.intercepted) g.renderer->copied(history.texture.Get(),lighting.texture.Get());
+        g.expect(history,1,24,16,0xff0000ff,"Game history copy carries stereo data");
+        // A resource repurposed by a shared pass must sample its new mono
+        // contents in both eyes, instead of an earlier stereo allocation.
+        g.target(geometry);g.shaders(full,green);g.draw(okvr::StereoPass::Shared);
+        g.target(lighting);g.context->PSSetShaderResources(0,1,&srv);g.shaders(full,post);g.draw(okvr::StereoPass::Screen);
+        for(unsigned eye=0;eye<2;++eye) g.expect(lighting,eye,16,16,0xff00ff00,"Shared write invalidates stale stereo source");
+        // Re-promotion preserves shared contents under a small stereo overlay.
+        g.target(geometry);g.shaders(smallTriangle,red);g.draw(okvr::StereoPass::World);
+        g.expect(geometry,0,8,16,0xff0000ff,"Re-promoted left overlay");g.expect(geometry,1,24,16,0xff0000ff,"Re-promoted right overlay");
+        for(unsigned eye=0;eye<2;++eye) g.expect(geometry,eye,16,2,0xff00ff00,"Shared background retained on re-promotion");
+        // Original clear calls must reach already allocated eye color/depth.
+        g.begin(0,.1f);g.clear(geometry);g.clear(depth);g.target(geometry,&depth);g.shaders(full,red);g.draw(okvr::StereoPass::World);
+        g.begin();g.shaders(full,blue);g.draw(okvr::StereoPass::World);
+        g.expect(geometry,0,16,16,0xffff0000,"Depth ordering differs between eyes");g.expect(geometry,1,16,16,0xff0000ff,"Independent right depth retained");
+        g.clear(geometry);g.clear(depth);g.shaders(full,green);g.draw(okvr::StereoPass::World);
+        for(unsigned eye=0;eye<2;++eye) g.expect(geometry,eye,16,16,0xff00ff00,"Clear reaches both color and depth layers");
+        g.begin();g.draw(okvr::StereoPass::World);
+        require(g.renderer->stats().resourceAllocations==0 && g.renderer->stats().shaderCompilations==0 && g.renderer->stats().initializationCopies==0,"Steady-state draw must reuse resources and shaders without eye copies");
+        // Feed changing, opaque UI pixels through the original UI draw path,
+        // then project that surface over an existing world in both final eyes.
+        g.shaders(full,red);g.draw(okvr::StereoPass::Ui);require(g.renderer->uiReady(),"UI draws produce current content");
+        for(unsigned eye=0;eye<2;++eye) g.expect(geometry,eye,16,16,0xff00ff00,"UI capture does not overwrite the world");
+        okvr::UiSurface panel;panel.pose.position={0,0,-2};panel.widthMeters=panel.heightMeters=1;panel.widthPixels=panel.heightPixels=32;
+        okvr::Mat4 eyes[2];for(unsigned i=0;i<2;++i) eyes[i]=okvr::multiply(okvr::projection({-.785398f,.785398f,.785398f,-.785398f},.1f,10,true),okvr::view({{i?.05f:-.05f,0,0},{}}));
+        if(g.intercepted) okvr::selectStereoRenderer(nullptr,nullptr);
+        g.renderer->compositeUi(g.renderer->stereoTexture(geometry.texture.Get()),eyes,panel,{});
+        if(g.intercepted) okvr::selectStereoRenderer(g.context.Get(),g.renderer.get());
+        for(unsigned eye=0;eye<2;++eye) {g.expect(geometry,eye,16,16,0xff0000ff,"Live UI content reaches final eyes");g.expect(geometry,eye,1,16,0xff00ff00,"World remains around the live panel");}
+        g.shaders(full,blue);g.draw(okvr::StereoPass::Ui);
+        if(g.intercepted) okvr::selectStereoRenderer(nullptr,nullptr);
+        g.renderer->compositeUi(g.renderer->stereoTexture(geometry.texture.Get()),eyes,panel,{});
+        if(g.intercepted) okvr::selectStereoRenderer(g.context.Get(),g.renderer.get());
+        for(unsigned eye=0;eye<2;++eye) g.expect(geometry,eye,16,16,0xffff0000,"Changed UI content replaces old menu pixels");
+        // Two windows occupy identical native screen coordinates. Separate
+        // draw scopes must keep their pixels independent when moved in 3D.
+        g.renderer->uiDrawScope(17);g.shaders(full,red);g.draw(okvr::StereoPass::Ui);
+        g.renderer->uiDrawScope(18);g.shaders(full,blue);g.draw(okvr::StereoPass::Ui);
+        auto leftPanel=panel,rightPanel=panel;
+        leftPanel.captureId=17;leftPanel.pose.position.x=-.75f;
+        rightPanel.captureId=18;rightPanel.pose.position.x=.75f;
+        leftPanel.cropX=rightPanel.cropX=8;leftPanel.cropWidth=rightPanel.cropWidth=16;
+        leftPanel.cropY=rightPanel.cropY=8;leftPanel.cropHeight=rightPanel.cropHeight=16;
+        if(g.intercepted) okvr::selectStereoRenderer(nullptr,nullptr);
+        auto finalEyes=g.renderer->stereoTexture(geometry.texture.Get());
+        g.renderer->compositeUi(finalEyes,eyes,std::vector<okvr::UiDraw>{{leftPanel,{}},{rightPanel,{}}});
+        if(g.intercepted) okvr::selectStereoRenderer(g.context.Get(),g.renderer.get());
+        for(unsigned eye=0;eye<2;++eye) {
+            g.expect(geometry,eye,10,16,0xff0000ff,"Moved first window retains only its native pixels");
+            g.expect(geometry,eye,22,16,0xffff0000,"Moved second window cannot duplicate first window pixels");
+        }
+        // Reproduce the reported mismatch: the nearer window has the lower
+        // capture ID, so ID-order blending used to display the farther one.
+        leftPanel.pose.position={0,0,-1};rightPanel.pose.position={0,0,-2};
+        require(okvr::uiHit(leftPanel,{})<okvr::uiHit(rightPanel,{}),"Input selects the nearer overlapping window");
+        if(g.intercepted) okvr::selectStereoRenderer(nullptr,nullptr);
+        g.renderer->compositeUi(finalEyes,eyes,std::vector<okvr::UiDraw>{{leftPanel,{}},{rightPanel,{}}});
+        if(g.intercepted) okvr::selectStereoRenderer(g.context.Get(),g.renderer.get());
+        for(unsigned eye=0;eye<2;++eye)g.expect(geometry,eye,16,16,0xff0000ff,"Visible overlapping window agrees with nearest input in both eyes");
+        // Crossing a window through the other also invalidates last batch's
+        // depth; ordering must not depend on creation ID or previous position.
+        rightPanel.pose.position.z=-.7f;
+        if(g.intercepted) okvr::selectStereoRenderer(nullptr,nullptr);
+        g.renderer->compositeUi(finalEyes,eyes,std::vector<okvr::UiDraw>{{rightPanel,{}},{leftPanel,{}}});
+        if(g.intercepted) okvr::selectStereoRenderer(g.context.Get(),g.renderer.get());
+        for(unsigned eye=0;eye<2;++eye)g.expect(geometry,eye,16,16,0xffff0000,"Moving a window forward replaces previous overlap depth in both eyes");
+        // A menu-only frame has no stereo world draw. It still needs its
+        // current native background and captured UI to reach the compositor.
+        g.begin();g.target(lighting);g.shaders(full,green);g.draw(okvr::StereoPass::Shared);
+        require(!g.renderer->uiSurfaceReady(17) && !g.renderer->uiSurfaceReady(18),"Closed or undrawn windows cannot submit stale pixels");
+        require(!g.renderer->menuBackdrop(lighting.texture.Get()),"Menu backdrop requires a current GUI draw");
+        g.shaders(full,red);g.draw(okvr::StereoPass::Ui);
+        require(g.renderer->menuBackdrop(lighting.texture.Get())!=nullptr,"Menu-only GUI can be presented");
+        for(unsigned eye=0;eye<2;++eye)g.expect(lighting,eye,16,16,0xff080605,"Menu surround cannot repeat the desktop mirror");
+        g.renderer->reset();require(!g.renderer->uiReady(),"Reset discards captured GUI readiness and references");
+        g.begin();require(!g.renderer->uiReady(),"Missing UI draw cannot reuse stale menu content");
+        const auto before=g.calls;g.context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_LINELIST);
+        bool rejected=false;try {g.draw(okvr::StereoPass::World);} catch(const std::runtime_error&) {rejected=true;}
+        require(rejected && g.calls==before+(g.intercepted?1:0),"Unsupported primitive rejects stereo, with exactly one fallback draw through hooks");
+        g.renderer->reset();require(!g.renderer->stereoTexture(geometry.texture.Get()),"Resize reset releases stereo mappings");
+        std::cout<<"Automatic mono-to-stereo targets, postprocess linkage, shared resource invalidation, depth, clears, copies, state restoration and steady-state reuse passed\n";
+        return 0;
+    } catch(const std::exception& e) {std::cerr<<e.what()<<'\n';return 1;}
+}

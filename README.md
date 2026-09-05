@@ -1,0 +1,58 @@
+# OpenKenshiVR
+
+An independent GPL Kenshi VR project for Windows x64. It is **experimental and not yet verified as a playable mod**. The development build connects Kenshi's compositor to OpenXR, captures live MyGUI pixels, and implements stock arm posing, equipped weapon attachment, movement, melee, crossbow and contextual input paths. In-game testing is exposing rendering and native ABI defects; implementation does not mean these features have passed acceptance.
+
+## Build
+
+Requires Visual Studio 2022 C++ Build Tools, a Windows SDK, CMake 3.24+, Git, and internet access for pinned source dependencies.
+
+```powershell
+.\scripts\build.ps1
+```
+
+Outputs include `build/Release/OpenKenshiVR.dll`, `okvr_probe.exe`, `okvr_shader_audit.exe`, and the test executables, all x64. The plugin submits supported game frames to OpenXR when experimental stereo is enabled. The default configuration leaves it disabled.
+
+The separate `OpenKenshiVR_Game.dll` uses the VC++ 2010 ABI required by KenshiLib, OGRE and MyGUI. See [development setup](docs/development.md) for pinned dependencies and local compiler setup. No C++ containers, allocators or ownership cross the modern/VC100 module boundary.
+
+## Simulator
+
+The probe needs a D3D11 OpenXR runtime on the same GPU. Its instanced renderer requires vertex-stage render-target array indexing. The local verification used the existing OpenXR-Simulator build; no system runtime registration was changed.
+
+```powershell
+.\scripts\run-simulator.ps1 -RuntimeManifest 'PATH\openxr_simulator.json' -Frames 240 -ExerciseInput
+```
+
+`-ExerciseInput` uses the file-control protocol of the patched local OpenXR-Simulator. Omit it for another runtime. Output includes left/right eye captures, pose/input traces, GPU timings and a pass/fail result. Environment overrides apply only to the launched process tree and are restored afterward.
+
+The latest verified run completed 240 stereo frames and received head/aim poses, trigger, grip, thumbstick, face buttons, stick click and menu states through OpenXR. The runtime accepted a haptic request; invalid hand/duration requests were rejected locally. This does not prove physical vibration or headset playability.
+
+Headless GPU tests check both array layers, per-eye and shared texture samples, mip loads, dimensions, immediate constants, packed shader semantics, clip transforms and separate depth occlusion. Interaction tests check VR UI clicks, dragging, scrolling and focus/tracking cancellation. These tests do not operate desktop apps or the game.
+
+## Owned shader audit
+
+```powershell
+.\scripts\audit-game-shaders.ps1 -GameDirectory 'PATH\Kenshi'
+```
+
+The audit reads local material programs, compiles them and creates transformed shaders on D3D11 without starting Kenshi. On the installed data, 143 of 144 inventoried HLSL programs compiled, and all 143 transformed programs were accepted by the GPU. One original shadow shader failed the compiler's loop-unrolling check; a separate malformed HLSL declaration inherited a GLSL program and was reported outside the manifest. Shader creation is not complete-scene or stereo-lighting validation.
+
+## Design and reference analysis
+
+- [Reference feature map](docs/reference-feature-map.md): weapons, hands, locomotion, dialogue, VR pointer/dragging, UI recovery, haptics, settings and evidence limits.
+- [Spatial UI](docs/spatial-ui.md): right-forearm HUD, independently movable native windows, pointer ownership and current verification limits.
+- [Rendering contract](docs/rendering-contract.md): one stereo traversal, GPU-owned images and the remaining Kenshi integration.
+- [Acceptance matrix](docs/acceptance.md): all weapon families, GUI, menus and the requested single-eye video; game acceptance remains unproven.
+- [Development setup and manual evidence](docs/development.md): build the VC100 adapter and collect the next renderer observations manually.
+- `tools/mine_reference.py`: repeatable local PE inventory with hashes, imports, strings and exports; requires Ghidrust and Python pefile.
+
+The original DLLs/configuration in the workspace are reference inputs and ignored by Git. They are not linked, redistributed, or relabeled as our source. Analysis produces neutral behavioral contracts; implementation uses those contracts and public APIs. Equipped items retain the game's meshes, materials, metadata and native damage/ammunition rules. Stock bones drive the hand and attachment implementation; all weapon families, races, clothing and modded variants still require runtime and visual verification. Turrets remain unfinished.
+
+The native GUI consumer runs after MyGUI's frame event, gated until title-screen initialization completes. It receives bounded POD event packets and cancels stale input. Direct MyGUI shader bindings are captured even outside scene-object scopes. The bottom HUD follows the right grip; inventory and other native windows use separate GPU textures and absolute world anchors. An in-game simulator run exercised the left pointer's inventory button, independent panel movement with grip, and the moved window's native close button. Complete drag, scroll, dialogue and menu coverage remains pending. The current arm mesh is visibly defective, so this does not establish anatomical wrist alignment. Native gameplay actions run on the selected character's simulation update.
+
+The isolated launcher supports a private copy of a save whose name starts with `okvr-test-`. It requests that save after menu initialization without desktop input. See [development setup](docs/development.md). Its opt-in capture directory accepts `capture-request.txt` and writes both final eyes plus submission metadata. Diagnostic captures perform CPU readback and must not be used for performance claims.
+
+`scripts/package-source.ps1` creates a development source archive with per-file hashes. It excludes dependencies, game assets, supplied binaries, build outputs and private evidence. Publication and the feature video are pending a working game build.
+
+## License
+
+Our code is GPL-3.0-or-later. See [LICENSE](LICENSE) and [THIRD_PARTY.md](THIRD_PARTY.md). The license does not apply retroactively to the supplied reference binaries or to Kenshi assets. Game assets remain in the player's installation.
