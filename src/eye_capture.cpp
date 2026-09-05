@@ -4,11 +4,33 @@
 #include <cstdio>
 #include <string>
 #include <vector>
+#include <sstream>
+#include <iomanip>
+#include <locale>
 #include "okvr/eye_capture.hpp"
 #include "okvr/log.hpp"
 namespace okvr {
+namespace {
+void poseJson(std::ostream& out,const OkvrPose& p) {
+    out<<"{\"position\":["<<p.position[0]<<','<<p.position[1]<<','<<p.position[2]<<"],\"orientation_xyzw\":["<<p.orientation[0]<<','<<p.orientation[1]<<','<<p.orientation[2]<<','<<p.orientation[3]<<"]}";
+}
+void textJson(std::ostream& out,const char* value) {
+    out<<'"';for(const unsigned char* p=reinterpret_cast<const unsigned char*>(value);*p;++p) {
+        if(*p=='"' || *p=='\\')out<<'\\'<<char(*p);
+        else if(*p<32){char escaped[7];snprintf(escaped,sizeof(escaped),"\\u%04x",unsigned(*p));out<<escaped;}
+        else out<<char(*p);
+    }out<<'"';
+}
+void keyJson(std::ostream& out,const OkvrObjectKey& key) {
+    out<<'['<<key.type<<','<<key.container<<','<<key.containerSerial<<','<<key.index<<','<<key.serial<<']';
+}
+bool writeText(const std::wstring& path,const std::string& value) {
+    FILE* file=nullptr;_wfopen_s(&file,path.c_str(),L"wb");if(!file)return false;
+    const bool written=fwrite(value.data(),1,value.size(),file)==value.size();return fclose(file)==0 && written;
+}
+}
 void captureEyeImages(ID3D11DeviceContext* context,ID3D11Texture2D* eyes,
-                      uint64_t frame,uint64_t submitted,bool inGame,unsigned hands,bool weapon) {
+                      uint64_t frame,uint64_t submitted,const OkvrFrameInput& input,const OkvrGameState& game) {
     if(submitted<3)return;
     static ULONGLONG nextPoll=0;
     const auto now=GetTickCount64();if(now<nextPoll)return;nextPoll=now+200;
@@ -17,6 +39,9 @@ void captureEyeImages(ID3D11DeviceContext* context,ID3D11Texture2D* eyes,
     const std::wstring root=directory,request=root+L"\\capture-request.txt";
     if(GetFileAttributesW(request.c_str())==INVALID_FILE_ATTRIBUTES)return;
     if(!DeleteFileW(request.c_str()))return;
+    if(input.frameId!=frame || game.frameId!=frame || input.abi!=OKVR_GAME_ABI || game.abi!=OKVR_GAME_ABI) {
+        log("Eye capture rejected an unmatched input/game/image frame");return;
+    }
     D3D11_TEXTURE2D_DESC desc{};eyes->GetDesc(&desc);
     const bool rgba=desc.Format==DXGI_FORMAT_R8G8B8A8_UNORM || desc.Format==DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
     const bool bgra=desc.Format==DXGI_FORMAT_B8G8R8A8_UNORM || desc.Format==DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;
@@ -53,9 +78,33 @@ void captureEyeImages(ID3D11DeviceContext* context,ID3D11Texture2D* eyes,
     }
     if(complete) {
         const auto temporary=root+L"\\latest.tmp",latest=root+L"\\latest.json";
-        FILE* file=nullptr;_wfopen_s(&file,temporary.c_str(),L"wb");
-        if(file){fprintf(file,"{\"pid\":%lu,\"frame\":%llu,\"submitted\":%llu,\"width\":%u,\"height\":%u,\"in_game\":%s,\"hands\":%u,\"weapon\":%s,\"left\":\"pid-%lu-frame-%llu-left.bmp\",\"right\":\"pid-%lu-frame-%llu-right.bmp\"}\n",GetCurrentProcessId(),frame,submitted,desc.Width,desc.Height,inGame?"true":"false",hands,weapon?"true":"false",GetCurrentProcessId(),frame,GetCurrentProcessId(),frame);fclose(file);}
-        if(file && MoveFileExW(temporary.c_str(),latest.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH))log("Captured both final eyes: frame=%llu submitted=%llu in-game=%u hands=%u weapon=%u",frame,submitted,unsigned(inGame),hands,unsigned(weapon));
+        std::ostringstream out;out.imbue(std::locale::classic());out<<std::setprecision(9);
+        out<<"{\"schema\":2,\"abi\":"<<OKVR_GAME_ABI<<",\"pid\":"<<GetCurrentProcessId()<<",\"frame\":"<<frame<<",\"submitted\":"<<submitted
+           <<",\"source_input_frame\":"<<input.frameId<<",\"source_game_frame\":"<<game.frameId<<",\"capture_tick_ms\":"<<GetTickCount64()
+           <<",\"predicted_display_time\":"<<input.predictedTime<<",\"predicted_time_clock\":\"OpenXR XrTime nanoseconds\",\"width\":"<<desc.Width<<",\"height\":"<<desc.Height
+           <<",\"in_game\":"<<(game.inGame?"true":"false")<<",\"loading\":"<<(game.loading?"true":"false")<<",\"paused\":"<<(game.gamePaused?"true":"false")
+           <<",\"focused\":"<<(input.focused?"true":"false")<<",\"hands\":"<<game.handsReady<<",\"weapon\":"<<(game.heldWeaponReady?"true":"false")
+           <<",\"weapon_present\":"<<(game.weaponPresent?"true":"false")<<",\"weapon_name\":";textJson(out,game.weaponName);
+        out<<",\"character_key\":";keyJson(out,game.characterKey);out<<",\"weapon_key\":";keyJson(out,game.weaponKey);
+        const char* modes[]={"tracked","stock","camera","palette","arms"};out<<",\"rig_mode\":";textJson(out,game.rigMode<5?modes[game.rigMode]:"unknown");
+        out<<",\"head_xr_local\":";poseJson(out,input.head);out<<",\"hand_samples\":[";
+        for(unsigned hand=0;hand<2;++hand) {
+            if(hand)out<<',';const auto& sample=input.hands[hand];
+            out<<"{\"grip_tracked\":"<<(sample.tracked?"true":"false")<<",\"aim_tracked\":"<<(sample.aimTracked?"true":"false")<<",\"grip_xr_local\":";poseJson(out,sample.grip);
+            out<<",\"aim_xr_local\":";poseJson(out,sample.aim);out<<",\"solver_target_xr_local\":";poseJson(out,game.handTarget[hand]);
+            out<<",\"native_wrist_xr_local\":";poseJson(out,game.handActual[hand]);out<<",\"reach_clamp_m\":"<<game.handReachClamp[hand]<<",\"solve_error_m\":"<<game.handSolveError[hand]
+               <<",\"trigger\":"<<sample.trigger<<",\"squeeze\":"<<sample.squeeze<<",\"primary\":"<<sample.primary<<",\"secondary\":"<<sample.secondary<<'}';
+        }
+        out<<"],\"eyes\":[";for(unsigned eye=0;eye<2;++eye) {
+            if(eye)out<<',';out<<"{\"pose_xr_local\":";poseJson(out,input.eyePose[eye]);out<<",\"projection_row_major\":[";
+            for(unsigned i=0;i<16;++i){if(i)out<<',';out<<input.eyeProjection[eye][i];}out<<"]}";
+        }
+        out<<"],\"tracking_origin_valid\":"<<(game.trackingOriginValid?"true":"false")<<",\"units_per_meter\":"<<game.worldScale<<",\"tracking_origin_scene_relative\":";poseJson(out,game.trackingOrigin);
+        out<<",\"tracking_origin_absolute\":";poseJson(out,game.absoluteTrackingOrigin);out<<",\"held_weapon_absolute\":";poseJson(out,game.heldWeaponWorld);
+        out<<",\"ui_surface_count\":"<<game.uiSurfaceCount<<",\"ui_target_id\":"<<input.uiTargetId<<",\"ui_interaction\":"<<(input.uiInteractionActive?"true":"false")
+           <<",\"left\":\"pid-"<<GetCurrentProcessId()<<"-frame-"<<frame<<"-left.bmp\",\"right\":\"pid-"<<GetCurrentProcessId()<<"-frame-"<<frame<<"-right.bmp\"}\n";
+        const auto record=root+L"\\pid-"+std::to_wstring(GetCurrentProcessId())+L"-frame-"+std::to_wstring(frame)+L".json";
+        if(writeText(record,out.str()) && writeText(temporary,out.str()) && MoveFileExW(temporary.c_str(),latest.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH))log("Captured both final eyes: frame=%llu submitted=%llu in-game=%u hands=%u weapon=%u",frame,submitted,game.inGame,game.handsReady,game.heldWeaponReady);
         else log("Eye images written but capture metadata publication failed: %lu",GetLastError());
     } else log("Eye capture failed while reading or writing pixels");
 }

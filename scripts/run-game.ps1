@@ -11,6 +11,10 @@ New-Item -ItemType Directory -Force $overrides.OKVR_CAPTURE_DIR | Out-Null
 if($TestSave){$overrides.OKVR_TEST_SAVE=$TestSave}
 if($TestStart){$overrides.OKVR_TEST_START=$TestStart}
 $overrides.OKVR_RIG_STOCK=[string][int]$StockRig.IsPresent
+if($TestSave -or $TestStart){
+    $overrides.OKVR_RIG_DIAGNOSTIC_FILE=Join-Path $run 'rig-mode.txt'
+    $(if($StockRig){'stock'}else{'tracked'}) | Set-Content -LiteralPath $overrides.OKVR_RIG_DIAGNOSTIC_FILE -Encoding ascii
+}
 if($RuntimeManifest) {
     $overrides.XR_RUNTIME_JSON=(Resolve-Path -LiteralPath $RuntimeManifest).Path
     $overrides.OPENXR_SIMULATOR_HEADLESS='1'

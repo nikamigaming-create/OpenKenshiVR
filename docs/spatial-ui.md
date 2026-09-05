@@ -1,21 +1,27 @@
 # Spatial native UI
 
-The requested layout puts Kenshi's bottom HUD on the right forearm. Inventory,
+The requested layout puts Kenshi's bottom HUD on the left forearm. Inventory,
 stats, dialogue and other native windows appear as separate panels in front of
 the player. Floating panels retain their world position until the native window
 closes. B does not dismiss them.
 
-The left controller points at the right-arm display. Either controller can point
+The right controller points at the left-arm display. Either controller can point
 at floating windows. Trigger operates native widgets, including item dragging;
 primary performs the contextual mouse action. Grip moves a floating panel in
 position and orientation; releasing it anchors the panel at that location.
 Native X/Y inventory and stats shortcuts remain available. Dialogue shortcuts
 are consumed by dialogue rather than also opening a menu.
+Outside dialogue, right stick click toggles native pause. B draws or sheathes
+an owned equipped weapon when gameplay owns the input.
+Draw intent survives dropped or stale UI packets; combat and locomotion input
+still cancel immediately through their existing freshness checks. Explicit
+sheathing, equipment removal, changed character, lost controller tracking or
+lost XR focus ends that intent. A temporary model rebuild does not sheathe it.
 
 ## Implementation
 
 The VC100 adapter identifies visible MyGUI roots and publishes bounded, pointer-free
-surface descriptions across bridge ABI 8. The bottom HUD root receives its own
+surface descriptions across bridge ABI 9. The bottom HUD root receives its own
 layer node so it can be captured separately from other shared-layer widgets.
 Per-node draw scopes select independent GPU textures. Each native draw is issued
 once. Cropped panels use a separate stereo UI depth pass followed by a color
@@ -37,7 +43,7 @@ Lost tracking, focus, stale input or closed windows release owned input. No OS
 mouse or keyboard injection is used.
 
 Floating transforms are stored in absolute game coordinates. They are converted
-back into tracking space using the current render frame's origin. The right-arm
+back into tracking space using the current render frame's origin. The left-arm
 display uses the same tracked grip sample as the current frame. The mount offset
 is a calibration value; it is not evidence that the current arm mesh is correct.
 An idle HUD or open inventory does not block walking. Pointing at or manipulating

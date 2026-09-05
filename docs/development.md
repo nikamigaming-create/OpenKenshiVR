@@ -91,8 +91,11 @@ Startup and initial loaded-game CSV observations have been collected locally.
 installation. This does not verify the renderer-selection dialog in VR.
 
 Write `local/game-run/captures/capture-request.txt` to request a diagnostic pair.
-The capture runs after a successful `xrEndFrame` and writes `frame-N-left.bmp`,
-`frame-N-right.bmp`, and `latest.json` with frame/submission and rig readiness.
+The capture runs after a successful `xrEndFrame` and writes
+`pid-P-frame-N-left.bmp`, `pid-P-frame-N-right.bmp`, a matching per-frame JSON,
+and `latest.json`. ABI 9 metadata joins the image, input and game frame IDs,
+predicted XR display time, controller/eye poses, native wrist solve/clamp errors,
+weapon identity, tracking origins and loading/pause state.
 These are actual final eye images. Capture readback can stall a frame; it is not
 enabled in the normal shipping path and is unsuitable for FPS measurement.
 

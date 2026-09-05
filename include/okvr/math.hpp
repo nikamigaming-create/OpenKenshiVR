@@ -11,6 +11,10 @@ struct Pose { Vec3 position; Quat orientation; };
 // Row-major storage, column vectors. OGRE's public Matrix4 uses this convention.
 struct Mat4 { float m[4][4]{}; };
 struct Fov { float left, right, up, down; };
+inline float nativeFarMeters(float nativeFar,float unitsPerMeter,float fallback) {
+    const float meters=nativeFar/unitsPerMeter;
+    return std::isfinite(meters) && unitsPerMeter>0 && meters>.04f?meters:fallback;
+}
 inline Vec3 operator+(Vec3 a, Vec3 b) { return {a.x+b.x,a.y+b.y,a.z+b.z}; }
 inline Vec3 operator-(Vec3 a, Vec3 b) { return {a.x-b.x,a.y-b.y,a.z-b.z}; }
 inline Vec3 operator*(Vec3 a, float s) { return {a.x*s,a.y*s,a.z*s}; }

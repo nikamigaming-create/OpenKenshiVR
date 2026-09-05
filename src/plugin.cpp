@@ -208,7 +208,9 @@ void fillInput(OkvrFrameInput& input) {
     for(unsigned i=0;i<count;++i) s.xr.haptic(pulses[i].hand,pulses[i].amplitude,pulses[i].seconds);
     input.predictedTime=s.xr.predictedTime();input.focused=s.xr.focused();input.width=s.width;input.height=s.height;fillPose(input.head,s.xr.head());
     input.renderActive=input.focused;input.unitsPerMeter=s.unitsPerMeter;
-    if(std::isfinite(s.gameState.cameraFar) && s.gameState.cameraFar>s.unitsPerMeter*.04f) s.frameFar=std::min(10000.f,s.gameState.cameraFar/s.unitsPerMeter);
+    // SkyX sizes its dome from the native camera far distance. An arbitrary
+    // shorter eye far plane clips that dome and exposes old HDR target pixels.
+    s.frameFar=nativeFarMeters(s.gameState.cameraFar,s.unitsPerMeter,s.frameFar);
     const Pose eyePoses[2]{s.xr.eye(0).pose,s.xr.eye(1).pose};const Fov eyeFovs[2]{s.xr.eye(0).fov,s.xr.eye(1).fov};
     const auto envelope=stereoCullingFrustum(s.xr.head(),eyePoses,eyeFovs,.03f,s.frameFar);
     const auto culling=projection(envelope.fov,envelope.nearZ*s.unitsPerMeter,envelope.farZ*s.unitsPerMeter,false);
@@ -282,7 +284,7 @@ void finishRenderer() {
         }
     }
     s.xr.end();
-    if(submittedEyes)captureEyeImages(s.context.Get(),submittedEyes,s.frames,s.xr.submittedFrames(),s.gameState.inGame!=0,s.gameState.handsReady,s.gameState.heldWeaponReady!=0);
+    if(submittedEyes)captureEyeImages(s.context.Get(),submittedEyes,s.frames,s.xr.submittedFrames(),s.frameInput,s.gameState);
 }
 void managerHook(void* manager) {
     auto& s=*state;

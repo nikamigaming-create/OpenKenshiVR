@@ -6,5 +6,5 @@ namespace okvr_game {
 bool initializeGameplay(void (*haptic)(uint32_t,float,float),void (*log)(const char*));
 void disableGameplay(); // Immediately ends the cross-thread control lease.
 void submitGameplay(const OkvrFrameInput&,const OkvrGameState&);
-void requestGameplayCancel(); // Safe from the UI/render thread.
+void requestGameplayCancel(bool preserveDrawIntent=false); // Safe from the UI/render thread.
 }

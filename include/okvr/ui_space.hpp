@@ -52,13 +52,15 @@ public:
             p.owner=p.dragImage?target:p.adornment?info.ownerId:0;
             auto& s=p.surface;s.widthPixels=input.width;s.heightPixels=input.height;
             s.cropX=info.x;s.cropY=info.y;s.cropWidth=info.width;s.cropHeight=info.height;
-            s.widthMeters=p.wrist?.58f:std::clamp(float(info.width)/input.width*1.8f,.28f,1.8f);
+            s.widthMeters=p.wrist?.34f:std::clamp(float(info.width)/input.width*1.8f,.28f,1.8f);
             s.heightMeters=s.widthMeters*info.height/info.width;
             if(p.wrist) {
-                // The display sits above the back of the right forearm. This
+                // The display sits above the back of the left forearm. This
                 // mount is a calibration value, not an inferred skeleton bone.
-                s.pose=compose(uiPose(input.hands[1].grip),{{0,.065f,.18f},{-.70710678f,0,0,.70710678f}});
-                s.visible=input.hands[1].tracked!=0;
+                // The long HUD axis runs from elbow toward wrist, rather than
+                // sideways across both hands. Its near edge starts at the wrist.
+                s.pose=compose(uiPose(input.hands[0].grip),{{0,.045f,.17f},{-.5f,.5f,.5f,.5f}});
+                s.visible=input.hands[0].tracked!=0;
             } else {s.pose=relativePose(origin_,p.world,scale_);s.visible=true;}
         }
         for(auto i=panels.begin();i!=panels.end();)if(!live.count(i->first)){if(grabbed_==i->first)grabbed_=0;i=panels.erase(i);}else ++i;
@@ -82,7 +84,7 @@ public:
         uint64_t hits[2]{};bool hit[2]{};float distances[2]{11,11};
         for(unsigned hand=0;hand<2;++hand)if(enabled && input.hands[hand].aimTracked)for(const auto& pair:panels) {
             if(pair.second.adornment)continue;
-            if(pair.second.wrist && hand!=0)continue;
+            if(pair.second.wrist && hand!=1)continue;
             const float d=uiHit(pair.second.surface,uiPose(input.hands[hand].aim));
             if(d>=0 && d<distances[hand]){distances[hand]=d;hits[hand]=pair.first;hit[hand]=true;}
         }

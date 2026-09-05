@@ -40,6 +40,9 @@ bool (*entitySkip)(const Ogre::Entity*)=0;
 bool (*entityCacheBones)(Ogre::Entity*)=0;
 const Ogre::Quaternion& (*boneInverseBind)(const Ogre::OldBone*)=0;
 const Ogre::Vector3& (*boneInverseBindPosition)(const Ogre::OldBone*)=0;
+const void* tagPointVtable=0;
+Ogre::MovableObject* (*tagChild)(const Ogre::OldNode*)=0;
+Ogre::Entity* (*tagParent)(const Ogre::OldNode*)=0;
 unsigned entitySkipOffset=0;
 void setEntitySkip(Ogre::Entity* entity,bool skip) {reinterpret_cast<unsigned char*>(entity)[entitySkipOffset]=skip?1:0;}
 bool initializeEntityInterface() {
@@ -50,7 +53,10 @@ bool initializeEntityInterface() {
     entityCacheBones=reinterpret_cast<bool (*)(Ogre::Entity*)>(GetProcAddress(module,"?cacheBoneMatrices@Entity@Ogre@@IEAA_NXZ"));
     boneInverseBind=reinterpret_cast<const Ogre::Quaternion& (*)(const Ogre::OldBone*)>(GetProcAddress(module,"?_getBindingPoseInverseOrientation@OldBone@Ogre@@QEBAAEBVQuaternion@2@XZ"));
     boneInverseBindPosition=reinterpret_cast<const Ogre::Vector3& (*)(const Ogre::OldBone*)>(GetProcAddress(module,"?_getBindingPoseInversePosition@OldBone@Ogre@@QEBAAEBVVector3@2@XZ"));
-    if(!entitySkeleton || !entitySharing || !entitySkip || !entityCacheBones || !boneInverseBind || !boneInverseBindPosition)return false;
+    tagPointVtable=GetProcAddress(module,"??_7TagPoint@Ogre@@6B@");
+    tagChild=reinterpret_cast<Ogre::MovableObject* (*)(const Ogre::OldNode*)>(GetProcAddress(module,"?getChildObject@TagPoint@Ogre@@QEBAPEAVMovableObject@2@XZ"));
+    tagParent=reinterpret_cast<Ogre::Entity* (*)(const Ogre::OldNode*)>(GetProcAddress(module,"?getParentEntity@TagPoint@Ogre@@QEBAPEAVEntity@2@XZ"));
+    if(!entitySkeleton || !entitySharing || !entitySkip || !entityCacheBones || !boneInverseBind || !boneInverseBindPosition || !tagPointVtable || !tagChild || !tagParent)return false;
     // There is no exported setter. Accept only the verified x64 bool accessor
     // form and derive its field displacement, without trusting the SDK layout.
     const unsigned char* code=reinterpret_cast<const unsigned char*>(entitySkip);
@@ -108,7 +114,28 @@ Ogre::Vector3 referenceHead;
 Ogre::Quaternion heading;
 float eyeHeight=0;
 bool turnHeld=false;
+Ogre::Entity* settlingBody=0;hand settlingCharacter;float settlingHeight=0;ULONGLONG settledSince=0;
 bool stockRig=false;
+bool cameraOnly=false,paletteOnly=false,hideHead=true;
+const char* diagnosticMode="tracked";
+wchar_t diagnosticPath[MAX_PATH]={};ULONGLONG nextDiagnosticRead=0;
+void readDiagnosticMode() {
+    if(!diagnosticPath[0] || GetTickCount64()<nextDiagnosticRead)return;
+    nextDiagnosticRead=GetTickCount64()+250;
+    HANDLE file=CreateFileW(diagnosticPath,GENERIC_READ,FILE_SHARE_READ|FILE_SHARE_WRITE,0,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,0);
+    if(file==INVALID_HANDLE_VALUE)return;
+    char mode[16]={};DWORD count=0;const bool read=ReadFile(file,mode,sizeof(mode)-1,&count,0)!=0;CloseHandle(file);
+    if(!read)return;
+    const char* next=0;
+    if(strncmp(mode,"stock",5)==0)next="stock";
+    else if(strncmp(mode,"camera",6)==0)next="camera";
+    else if(strncmp(mode,"palette",7)==0)next="palette";
+    else if(strncmp(mode,"arms",4)==0)next="arms";
+    else if(strncmp(mode,"tracked",7)==0)next="tracked";
+    if(!next || strcmp(next,diagnosticMode)==0)return;
+    diagnosticMode=next;stockRig=strcmp(next,"stock")==0;cameraOnly=strcmp(next,"camera")==0;paletteOnly=strcmp(next,"palette")==0;hideHead=strcmp(next,"arms")!=0;
+    anchored=false;if(note){char message[80];sprintf_s(message,"Rig diagnostic: %s",next);note(message);}
+}
 Ogre::Vector3 vector(const float* p) {return Ogre::Vector3(p[0],p[1],p[2]);}
 Ogre::Quaternion quaternion(const float* q) {Ogre::Quaternion r(q[3],q[0],q[1],q[2]);r.normalise();return r;}
 bool finitePose(const OkvrPose& p) {
@@ -120,19 +147,45 @@ void pose(OkvrPose& out,const Ogre::Vector3& p,const Ogre::Quaternion& q) {
     out.position[0]=p.x;out.position[1]=p.y;out.position[2]=p.z;out.orientation[0]=q.x;out.orientation[1]=q.y;out.orientation[2]=q.z;out.orientation[3]=q.w;
 }
 Ogre::OldBone* bone(const char* name) {return skeleton && skeleton->hasBone(name)?skeleton->getBone(name):0;}
+Ogre::OldNode* nativeAttachment(Ogre::Entity* body,Ogre::Entity* item) {
+    // The shipped TagPoint is an OldBone with a model-space transform. Its
+    // layout and container differ from the SDK: use verified virtual child
+    // accessors and the exported type/getters, never the SDK's tag-point list.
+    for(unsigned i=0;i<skeleton->getNumBones();++i) {
+        Ogre::OldBone* parent=skeleton->getBone(static_cast<unsigned short>(i));
+        for(unsigned short j=0;j<parent->numChildren();++j) {
+            Ogre::OldNode* child=parent->getChild(j);
+            if(child && *reinterpret_cast<const void* const*>(child)==tagPointVtable && tagChild(child)==item && tagParent(child)==body)return child;
+        }
+    }
+    return 0;
+}
 void save(Ogre::OldBone* b) {
     if(!b) return;BoneState state={b,b->getPosition(),b->getScale(),b->getOrientation(),b->isManuallyControlled()};savedBones.push_back(state);b->setManuallyControlled(true);
 }
 void setDerivedOrientation(Ogre::OldBone* b,const Ogre::Quaternion& q) {
     Ogre::OldNode* parent=b->getParent();b->setOrientation(parent?parent->_getDerivedOrientation().Inverse()*q:q);skeleton->_updateTransforms();
 }
-bool arm(unsigned side,const Ogre::Vector3& target,const Ogre::Quaternion& wristOrientation) {
+void shrinkHeadSubtree(Ogre::OldBone* head) {
+    // This engine's bone scales do not inherit from their parent. Shrinking
+    // Head alone leaves a full-sized jaw at the camera. Preserve and shrink
+    // every descendant. Restore the exact original values when rendering ends.
+    const unsigned count=skeleton->getNumBones();
+    for(unsigned i=0;i<count;++i) {
+        Ogre::OldBone* candidate=skeleton->getBone(static_cast<unsigned short>(i));
+        Ogre::OldNode* ancestor=candidate;
+        for(unsigned depth=0;ancestor && ancestor!=head && depth<count;++depth)ancestor=ancestor->getParent();
+        if(ancestor==head){save(candidate);candidate->setScale(candidate->getScale()*.001f);}
+    }
+    skeleton->_updateTransforms();
+}
+bool arm(unsigned side,const Ogre::Vector3& target,const Ogre::Quaternion& wristOrientation,Ogre::Vector3& reachableWrist) {
     Ogre::OldBone* upper=bone(side?"Bip01 R UpperArm":"Bip01 L UpperArm");
     Ogre::OldBone* elbow=bone(side?"Bip01 R Forearm":"Bip01 L Forearm");
     Ogre::OldBone* wrist=bone(side?"Bip01 R Hand":"Bip01 L Hand");
     if(!upper || !elbow || !wrist || elbow->getParent()!=upper || wrist->getParent()!=elbow) return false;
     const Ogre::Vector3 shoulder=upper->_getDerivedPosition(),oldElbow=elbow->_getDerivedPosition(),oldWrist=wrist->_getDerivedPosition();
-    Ogre::Vector3 desiredElbow,reachableWrist;
+    Ogre::Vector3 desiredElbow;
     if(!solveArm(shoulder,oldElbow,oldWrist,target,side,desiredElbow,reachableWrist)) return false;
     save(upper);save(elbow);save(wrist);
     setDerivedOrientation(upper,(oldElbow-shoulder).getRotationTo(desiredElbow-shoulder)*upper->_getDerivedOrientation());
@@ -165,7 +218,8 @@ void publishBones() {
 }
 bool initializeRig(void (*logger)(const char*)) {
     note=logger;
-    char stock[8]={};GetEnvironmentVariableA("OKVR_RIG_STOCK",stock,sizeof(stock));stockRig=stock[0]=='1';
+    char stock[8]={};GetEnvironmentVariableA("OKVR_RIG_STOCK",stock,sizeof(stock));stockRig=stock[0]=='1';diagnosticMode=stockRig?"stock":"tracked";
+    if(GetEnvironmentVariableW(L"OKVR_RIG_DIAGNOSTIC_FILE",diagnosticPath,MAX_PATH)>=MAX_PATH)diagnosticPath[0]=0;
     if(!initializeEntityInterface()){if(note)note("Unsupported OGRE Entity interface; native rig disabled");return false;}
     if(!itemCreatedOriginal && KenshiLib::AddHook(KenshiLib::GetRealAddress(&Item::_NV_createItemEntityCallback_Equipping),itemCreated,&itemCreatedOriginal)!=KenshiLib::SUCCESS) return false;
     if(!itemDestroyedOriginal && KenshiLib::AddHook(KenshiLib::GetRealAddress(&Item::_NV_destroyItemEntityCallback_Equipping),itemDestroyed,&itemDestroyedOriginal)!=KenshiLib::SUCCESS) return false;
@@ -176,6 +230,8 @@ bool initializeRig(void (*logger)(const char*)) {
 }
 void beginRig(const OkvrFrameInput& input,OkvrGameState& output,Character* character,Ogre::Camera* camera) {
     endRig();
+    readDiagnosticMode();
+    output.rigMode=stockRig?1:cameraOnly?2:paletteOnly?3:!hideHead?4:0;
     if(!input.renderActive || !input.focused || !character || !camera || output.loading || !finitePose(input.head)) {anchored=false;return;}
     const float units=input.unitsPerMeter;
     if(!_finite(units) || units<.01f || units>1000.f) return;
@@ -189,12 +245,26 @@ void beginRig(const OkvrFrameInput& input,OkvrGameState& output,Character* chara
     const Ogre::Matrix4 worldBody=bodyWorld.inverseAffine();
     const Ogre::Quaternion bodyRotation=bodyNode->_getDerivedOrientationUpdated();
     const Ogre::Vector3 feet=character->getPosition()-au->render->getSceneRelativeOrigin();
+    if(note && input.frameId%600==0) {
+        const Ogre::Vector3 liveHead=bodyWorld*head->_getDerivedPosition();
+        Ogre::Vector3 position,scale;Ogre::Quaternion orientation;bodyWorld.decomposition(position,scale,orientation);
+        char message[400];sprintf_s(message,"Native rig baseline: mode=%s current-head-height=%.4fm cached-eye-height=%.4fm body-scale=%.4f,%.4f,%.4f body-q=%.4f,%.4f,%.4f,%.4f root-q=%.4f,%.4f,%.4f,%.4f",stockRig?"stock":"tracked",(liveHead.y-feet.y)/units,eyeHeight/units,scale.x,scale.y,scale.z,orientation.w,orientation.x,orientation.y,orientation.z,bodyRotation.w,bodyRotation.x,bodyRotation.y,bodyRotation.z);note(message);
+    }
     if(!anchored || !sameHandle(anchorCharacter,character->getHandle())) {
+        const float candidate=(bodyWorld*head->_getDerivedPosition()).y-feet.y;
+        if(!_finite(candidate) || candidate<units*.3f || candidate>units*4.f){skeleton=0;return;}
+        const ULONGLONG now=GetTickCount64();
+        if(settlingBody!=body || !sameHandle(settlingCharacter,character->getHandle()) || std::abs(candidate-settlingHeight)>units*.01f) {
+            settlingBody=body;settlingCharacter=character->getHandle();settlingHeight=candidate;settledSince=now;
+        }
+        // Appearance proportions and placement settle after the entity first
+        // exists. Anchoring that first pose put the camera a metre too low.
+        if(now-settledSince<500){skeleton=0;return;}
         anchorCharacter=character->getHandle();referenceHead=vector(input.head.position);
-        const Ogre::Vector3 forward=character->getOrientation()*Ogre::Vector3::NEGATIVE_UNIT_Z;
+        // Kenshi's neutral human faces local +Z; an OpenXR view faces -Z.
+        const Ogre::Vector3 forward=character->getOrientation()*Ogre::Vector3::UNIT_Z;
         heading=Ogre::Quaternion(Ogre::Radian(std::atan2(-forward.x,-forward.z)),Ogre::Vector3::UNIT_Y);
-        eyeHeight=(bodyWorld*head->_getDerivedPosition()).y-feet.y;
-        if(!_finite(eyeHeight) || eyeHeight<units*.3f || eyeHeight>units*4.f) {skeleton=0;return;}
+        eyeHeight=candidate;
         anchored=true;turnHeld=false;
     }
     const float turn=input.hands[1].stickX;
@@ -202,7 +272,8 @@ void beginRig(const OkvrFrameInput& input,OkvrGameState& output,Character* chara
     if(input.active && input.hands[1].tracked && !turnHeld && _finite(turn) && std::abs(turn)>.75f && !input.uiInteractionActive) {
         turnTrackingOrigin(heading,referenceHead,vector(input.head.position),turn>0?-.5235987756f:.5235987756f);turnHeld=true;
     }
-    const Ogre::Vector3 origin=feet+Ogre::Vector3(0,eyeHeight,0)-heading*(referenceHead*units);
+    const Ogre::Vector3 observer=(stockRig || paletteOnly)?heading*Ogre::Vector3(0,.15f,2.f)*units:Ogre::Vector3::ZERO;
+    const Ogre::Vector3 origin=feet+Ogre::Vector3(0,eyeHeight,0)-heading*(referenceHead*units)+observer;
     const Ogre::Vector3 headPosition=origin+heading*(vector(input.head.position)*units);
     const Ogre::Quaternion headRotation=heading*quaternion(input.head.orientation);
     savedCamera.camera=camera;savedCamera.position=camera->getPosition();savedCamera.orientation=camera->getOrientation();
@@ -214,25 +285,19 @@ void beginRig(const OkvrFrameInput& input,OkvrGameState& output,Character* chara
     camera->setOrientation(parent?parent->convertWorldToLocalOrientation(headRotation):headRotation);
     Ogre::Matrix4 projection;memcpy(projection[0],input.centerProjection,sizeof(input.centerProjection));camera->setCustomProjectionMatrix(true,projection);
     pose(output.trackingOrigin,origin,heading);output.trackingOriginValid=1;output.worldScale=units;
+    // The stock diagnostic is an external camera over the untouched native
+    // model. It must not hide bones, lock animation or publish our palettes.
+    if(stockRig || cameraOnly)return;
     preserveAnimation(body);
-    // Hiding only the source head avoids rendering the inside of the face.
-    // The stock torso, shoulders, skin weights, clothing and limb state remain.
-    save(head);head->setScale(.001f,.001f,.001f);skeleton->_updateTransforms();
-    if(stockRig) {publishBones();return;}
+    if(paletteOnly){publishBones();return;}
+    // Collapse the native head subtree inside the near plane for this view;
+    // retain the torso, shoulder, arm and clothing geometry and restore later.
+    if(hideHead)shrinkHeadSubtree(head);
     Ogre::OldBone* right=bone("Bip01 R Hand");
     Ogre::OldBone* left=bone("Bip01 L Hand");
     Ogre::Matrix4 originalWrist;
     if(right) originalWrist=bodyWorld*right->_getFullTransform();
     Weapon* weapon=character->getCurrentWeapon();
-    Ogre::Matrix4 wristToWeapon;bool attachmentValid=false;
-    // Snapshot the attachment before changing either arm. Scene-node updates
-    // may follow bone changes, so measuring this relation afterwards is wrong.
-    if(weapon && right) {
-        AttachmentGuard guard(false);std::map<ItemKey,Held>::const_iterator i=attachments.find(ItemKey(weapon->getHandle()));
-        if(i!=attachments.end() && i->second.entity && i->second.node && i->second.entity->getParentNode()==i->second.node && i->second.node!=bodyNode) {
-            wristToWeapon=originalWrist.inverseAffine()*i->second.entity->_getParentNodeFullTransform();attachmentValid=true;
-        }
-    }
     Ogre::Vector3 wrists[2];Ogre::Quaternion rotations[2];bool valid[2]={false,false};
     for(unsigned side=0;side<2;++side) if(input.hands[side].tracked && finitePose(input.hands[side].grip)) {
         wrists[side]=origin+heading*(vector(input.hands[side].grip.position)*units);
@@ -255,19 +320,36 @@ void beginRig(const OkvrFrameInput& input,OkvrGameState& output,Character* chara
         }
     }
     for(unsigned side=0;side<2;++side) if(valid[side]) {
-        if(arm(side,worldBody*wrists[side],bodyRotation.Inverse()*rotations[side])) output.handsReady|=1u<<side;
+        Ogre::Vector3 reachable;
+        if(!arm(side,worldBody*wrists[side],bodyRotation.Inverse()*rotations[side],reachable))continue;
+        Ogre::OldBone* wrist=bone(side?"Bip01 R Hand":"Bip01 L Hand");
+        const Ogre::Vector3 actual=bodyWorld*wrist->_getDerivedPosition(),goal=bodyWorld*reachable;
+        pose(output.handTarget[side],heading.Inverse()*(wrists[side]-origin)/units,heading.Inverse()*rotations[side]);
+        pose(output.handActual[side],heading.Inverse()*(actual-origin)/units,heading.Inverse()*bodyRotation*wrist->_getDerivedOrientation());
+        output.handReachClamp[side]=(goal-wrists[side]).length()/units;
+        output.handSolveError[side]=(actual-goal).length()/units;
+        const Ogre::Vector3 controller=origin+heading*(vector(input.hands[side].grip.position)*units);
+        if(output.handSolveError[side]<=.01f && (actual-controller).length()<=units*.05f)output.handsReady|=1u<<side;
     }
-    if(weapon && right && attachmentValid && (output.handsReady&2)) {
+    publishBones();
+    if(weapon && right && (output.handsReady&2)) {
         AttachmentGuard guard(false);
         Held held;std::map<ItemKey,Held>::const_iterator i=attachments.find(ItemKey(weapon->getHandle()));if(i!=attachments.end()) held=i->second;
-        if(held.entity && held.node && held.entity->getParentNode()==held.node && held.node!=bodyNode) {
-            // Measure the actual stock wrist-to-equipped-root relationship;
-            // the equipped weapon and its materials stay game-owned.
-            const Ogre::Matrix4 desired=bodyWorld*right->_getFullTransform()*wristToWeapon;
+        Ogre::OldNode* socket=held.entity?nativeAttachment(body,held.entity):0;
+        if(socket && held.node && held.entity->getParentNode()==held.node && held.node!=bodyNode) {
+            // The authored tag point already includes the bone and item grip
+            // offsets. Publish it after the tracked skeleton; a freshly created
+            // item's scene node can still contain a temporary placement pose.
+            const Ogre::Matrix4 desired=bodyWorld*socket->_getFullTransform();
             Ogre::Vector3 position,scale;Ogre::Quaternion rotation;desired.decomposition(position,scale,rotation);
             heldNode=held.node;heldItem=weapon->getHandle();savedHeldPosition=heldNode->getPosition();savedHeldScale=heldNode->getScale();savedHeldOrientation=heldNode->getOrientation();
             Ogre::Node* p=heldNode->getParent();heldNode->setPosition(p?p->convertWorldToLocalPosition(position):position);heldNode->setOrientation(p?p->convertWorldToLocalOrientation(rotation):rotation);
+            // The scene's bulk transform/culling update may already have run.
+            // Publish this moved rigid object's matrix and bounds explicitly.
+            heldNode->_getFullTransformUpdated();
+            held.entity->getWorldAabbUpdated();
             output.heldWeaponReady=1;
+            if(note && input.frameId%600==0){const Ogre::Vector3 wrist=bodyWorld*right->_getDerivedPosition();const Ogre::Aabb box=held.entity->getWorldAabbUpdated();char message[320];sprintf_s(message,"Weapon socket: wrist-distance=%.4fm position=%.3f,%.3f,%.3f bounds-center=%.3f,%.3f,%.3f half=%.3f,%.3f,%.3f",(position-wrist).length()/units,position.x,position.y,position.z,box.mCenter.x,box.mCenter.y,box.mCenter.z,box.mHalfSize.x,box.mHalfSize.y,box.mHalfSize.z);note(message);}
             pose(output.heldWeaponWorld,position+au->render->getSceneRelativeOrigin(),rotation);
             const Ogre::Aabb bounds=held.entity->getLocalAabb();
             Ogre::Vector3 a=bounds.mCenter,b=bounds.mCenter;unsigned axis=0;
@@ -277,7 +359,6 @@ void beginRig(const OkvrFrameInput& input,OkvrGameState& output,Character* chara
             output.meleeStart[0]=a.x;output.meleeStart[1]=a.y;output.meleeStart[2]=a.z;output.meleeEnd[0]=b.x;output.meleeEnd[1]=b.y;output.meleeEnd[2]=b.z;output.meleeShapeValid=1;
         }
     }
-    publishBones();
     if(note && input.frameId%600==0) {
         char message[640];
         for(unsigned side=0;side<2;++side)if(valid[side]) {

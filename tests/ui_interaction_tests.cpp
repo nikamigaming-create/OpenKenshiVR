@@ -61,17 +61,19 @@ int main() {
         controls.width=1280;controls.height=720;controls.active=controls.focused=1;
         controls.head.orientation[3]=1;controls.head.position[1]=1.7f;
         for(auto& h:controls.hands){h.grip.orientation[3]=h.aim.orientation[3]=1;h.tracked=h.aimTracked=1;}
-        controls.hands[1].grip.position[0]=.3f;controls.hands[1].grip.position[1]=1.2f;
+        controls.hands[0].grip.position[0]=-.3f;controls.hands[0].grip.position[1]=1.2f;
         space.sync(game,controls);const auto anchor=space.panels.at(18).world;
         const auto wrist=space.panels.at(17).surface.pose.position;
-        require(space.panels.at(17).surface.visible,"Right arm HUD is available immediately in game");
+        require(space.panels.at(17).surface.visible,"Left arm HUD is available immediately in game");
         game.absoluteTrackingOrigin.position[0]+=85.5f;
         const auto rotated=yaw(.8f);game.absoluteTrackingOrigin.orientation[1]=rotated.y;game.absoluteTrackingOrigin.orientation[3]=rotated.w;
-        controls.head.position[0]+=.5f;controls.hands[1].grip.position[0]+=.2f;
+        controls.head.position[0]+=.5f;controls.hands[0].grip.position[0]+=.2f;
         space.sync(game,controls);
         const auto recovered=compose(uiPose(game.absoluteTrackingOrigin),space.panels.at(18).surface.pose,game.worldScale);
         require(std::abs(recovered.position.x-anchor.position.x)<.001f && std::abs(recovered.position.z-anchor.position.z)<.001f,"Walking, snap turn and head motion must preserve absolute window anchor");
-        require(std::abs(space.panels.at(17).surface.pose.position.x-wrist.x-.2f)<.0001f,"Wrist panel follows right controller without moving a floating window");
+        require(std::abs(space.panels.at(17).surface.pose.position.x-wrist.x-.2f)<.0001f,"Wrist panel follows left controller without moving a floating window");
+        controls.hands[1].grip.position[0]+=.4f;space.sync(game,controls);
+        require(std::abs(space.panels.at(17).surface.pose.position.x-wrist.x-.2f)<.0001f,"Right hand movement cannot move the left-arm HUD");
         controls.hands[1].secondary=1;space.input(controls,.011f);space.sync(game,controls);
         require(space.panels.size()==2,"B must not close or hide persistent native windows");
         // Aim right controller at the floating window and grab it, then move

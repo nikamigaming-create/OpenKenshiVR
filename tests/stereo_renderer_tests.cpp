@@ -108,6 +108,37 @@ struct Gpu {
         if(actual!=expected) {std::cerr<<why<<" eye "<<eye<<" actual "<<std::hex<<actual<<" expected "<<expected<<std::dec<<'\n';throw std::runtime_error(why);}
     }
 };
+void skyCoverage(Gpu& g) {
+    const float nativeFar=120000.f,units=8.55f,distance=.95f*nativeFar/units;
+    const okvr::Fov fov{-.7853982f,.7853982f,.5123895f,-.5123895f};
+    const okvr::Pose eyePose[2]={{{-.032f,0,0},{}},{{.032f,0,0},{}}};
+    const okvr::Fov fovs[2]={fov,fov};
+    const char* sky=R"(
+cbuffer Sky : register(b0) {row_major float4x4 center;float distance;float3 pad;};
+float4 main(uint id:SV_VertexID):SV_POSITION {
+    float2 p[3]={float2(-3,-3),float2(-3,5),float2(5,-3)};
+    return mul(center,float4(p[id]*distance,-distance,1));})";
+    for(bool oldCap:{true,false}) {
+        auto colour=g.surface(),depth=g.surface(true);
+        g.begin();g.clear(colour);g.target(colour);g.shaders(full,red);g.draw(okvr::StereoPass::Screen);
+        const float farDistance=oldCap?10000.f:okvr::nativeFarMeters(nativeFar,units,10000.f);
+        const auto envelope=okvr::stereoCullingFrustum({},eyePose,fovs,.03f,farDistance);
+        const auto center=okvr::projection(envelope.fov,envelope.nearZ,envelope.farZ,true);
+        okvr::Mat4 delta[2];for(unsigned eye=0;eye<2;++eye)delta[eye]=okvr::multiply(okvr::multiply(okvr::projection(fov,.03f,farDistance,true),okvr::view(eyePose[eye])),okvr::inverse(center));
+        g.renderer->beginFrame(delta);if(g.intercepted)okvr::beginStereoHooks();
+        // The native HDR target relies on opaque sky coverage. No colour clear
+        // occurs here: clipping the sky must expose the previous red frame.
+        g.clear(depth);g.target(colour,&depth);g.context->OMSetBlendState(nullptr,nullptr,~0u);
+        D3D11_DEPTH_STENCIL_DESC skyDepth{};skyDepth.DepthEnable=true;skyDepth.DepthWriteMask=D3D11_DEPTH_WRITE_MASK_ZERO;skyDepth.DepthFunc=D3D11_COMPARISON_LESS_EQUAL;
+        ComPtr<ID3D11DepthStencilState> depthState;check(g.device->CreateDepthStencilState(&skyDepth,&depthState),"Native sky depth policy");g.context->OMSetDepthStencilState(depthState.Get(),0);
+        struct Constants {okvr::Mat4 center;float distance,pad[3];} constants{center,distance,{}};
+        D3D11_BUFFER_DESC desc{};desc.ByteWidth=sizeof(constants);desc.Usage=D3D11_USAGE_IMMUTABLE;desc.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
+        D3D11_SUBRESOURCE_DATA data{&constants,0,0};ComPtr<ID3D11Buffer> buffer;check(g.device->CreateBuffer(&desc,&data,&buffer),"Sky coverage constants");
+        auto cb=buffer.Get();g.context->VSSetConstantBuffers(0,1,&cb);g.shaders(sky,blue);g.draw(okvr::StereoPass::World);
+        for(unsigned eye=0;eye<2;++eye)for(const auto& sample:std::array<std::array<unsigned,2>,3>{{{16,16},{2,2},{29,29}}})
+            g.expect(colour,eye,sample[0],sample[1],oldCap?0xff0000ff:0xffff0000,oldCap?"Old far cap reproduces stale HDR sky":"Native far replaces stale HDR sky in both eyes");
+    }
+}
 }
 int main(int argc,char** argv) {
     try {
@@ -195,6 +226,7 @@ int main(int argc,char** argv) {
         for(unsigned eye=0;eye<2;++eye)g.expect(lighting,eye,16,16,0xff080605,"Menu surround cannot repeat the desktop mirror");
         g.renderer->reset();require(!g.renderer->uiReady(),"Reset discards captured GUI readiness and references");
         g.begin();require(!g.renderer->uiReady(),"Missing UI draw cannot reuse stale menu content");
+        skyCoverage(g);
         const auto before=g.calls;g.context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_LINELIST);
         bool rejected=false;try {g.draw(okvr::StereoPass::World);} catch(const std::runtime_error&) {rejected=true;}
         require(rejected && g.calls==before+(g.intercepted?1:0),"Unsupported primitive rejects stereo, with exactly one fallback draw through hooks");

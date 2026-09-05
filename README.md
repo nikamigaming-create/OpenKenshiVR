@@ -49,7 +49,7 @@ The audit reads local material programs, compiles them and creates transformed s
 ## Design and reference analysis
 
 - [Reference feature map](docs/reference-feature-map.md): weapons, hands, locomotion, dialogue, VR pointer/dragging, UI recovery, haptics, settings and evidence limits.
-- [Spatial UI](docs/spatial-ui.md): right-forearm HUD, independently movable native windows, pointer ownership and current verification limits.
+- [Spatial UI](docs/spatial-ui.md): left-forearm HUD, independently movable native windows, pointer ownership and current verification limits.
 - [Rendering contract](docs/rendering-contract.md): one stereo traversal, GPU-owned images and the remaining Kenshi integration.
 - [Acceptance matrix](docs/acceptance.md): all weapon families, GUI, menus and the requested single-eye video; game acceptance remains unproven.
 - [Development setup and manual evidence](docs/development.md): build the VC100 adapter and collect the next renderer observations manually.
@@ -57,7 +57,14 @@ The audit reads local material programs, compiles them and creates transformed s
 
 The original DLLs/configuration in the workspace are reference inputs and ignored by Git. They are not linked, redistributed, or relabeled as our source. Analysis produces neutral behavioral contracts; implementation uses those contracts and public APIs. Equipped items retain the game's meshes, materials, metadata and native damage/ammunition rules. Stock bones drive the hand and attachment implementation; all weapon families, races, clothing and modded variants still require runtime and visual verification. Turrets remain unfinished.
 
-The native GUI consumer runs after MyGUI's frame event, gated until title-screen initialization completes. It receives bounded POD event packets and cancels stale input. Direct MyGUI shader bindings are captured even outside scene-object scopes. The bottom HUD follows the right grip; inventory and other native windows use separate GPU textures and absolute world anchors. An in-game simulator run exercised the left pointer's inventory button, independent panel movement with grip, and the moved window's native close button. Complete drag, scroll, dialogue and menu coverage remains pending. The current arm mesh is visibly defective, so this does not establish anatomical wrist alignment. Native gameplay actions run on the selected character's simulation update.
+The current vanilla human fixture renders both tracked arms, an Iron Club at its
+native hand socket, and the HUD on the left forearm. Draw, sheath and redraw have
+been observed in final-eye captures. This is still an incomplete grip: that
+stock skeleton has no articulated finger chains and the fingers remain open.
+World/sky artifacts also remain in motion captures. Neither a complete weapon
+grip nor general visual acceptance has passed.
+
+The native GUI consumer runs after MyGUI's frame event, gated until title-screen initialization completes. It receives bounded POD event packets and cancels stale input. Direct MyGUI shader bindings are captured even outside scene-object scopes. The bottom HUD follows the left forearm and is operated with the right pointer; inventory and other native windows use separate GPU textures and absolute world anchors. In-game simulator testing has exercised inventory opening, independent panel movement with grip, and the moved window's native close button. Complete drag, scroll, dialogue and menu coverage remains pending. Anatomical alignment, every weapon's lifecycle and physical headset playability remain unverified. Native gameplay actions run on the selected character's simulation update.
 
 The isolated launcher supports a private copy of a save whose name starts with `okvr-test-`. It requests that save after menu initialization without desktop input. See [development setup](docs/development.md). Its opt-in capture directory accepts `capture-request.txt` and writes both final eyes plus submission metadata. Diagnostic captures perform CPU readback and must not be used for performance claims.
 

@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <kenshi/Globals.h>
 #include <kenshi/Character.h>
+#include <kenshi/Appearance.h>
 #include <kenshi/GameWorld.h>
 #include <kenshi/GameData.h>
 #include <kenshi/gui/CharacterEditWindow.h>
@@ -42,6 +43,7 @@ char testSave[128]={};bool testLoadAttempted=false;ULONGLONG testLoadAfter=0;uns
 char testStart[128]={};bool testEditorConfirmed=false,testFixtureSaved=false;ULONGLONG testEditorAfter=0,testSaveAfter=0;
 void (*originalUpdate)(MyGUI::Gui*,float)=0;
 void (*originalTitleShow)(TitleScreen*,bool)=0;
+void (*originalEditorUpdate)(CharacterEditWindow*)=0;
 bool uiInitialized=false;
 }
 static void releaseButtons() {
@@ -73,6 +75,7 @@ static void updateUi(const OkvrFrameInput& input,OkvrGameState& output,Character
             if(pressed && !gui->isVisible()) gui->toggle();
             if(pressed&1) gui->toggleInventory(character->getHandle(),0,false);
             if(pressed&2) gui->toggleStatsWindow(character->getHandle());
+            if((replyPressed&8) && ou){ou->userPause(!ou->isPaused());if(note)note(ou->isPaused()?"VR pause command: paused":"VR pause command: running");}
         }
         // Scope native hit testing to the selected 3D window. A window that
         // closed after this packet was sent cannot receive stale presses.
@@ -122,7 +125,7 @@ static void uiUpdate(MyGUI::Gui* self,float seconds) {
     for(unsigned i=0;i<available;++i) batch[i]=pending[(readIndex+i)%32];
     readIndex=(readIndex+available)%32;count=0;
     ReleaseSRWLockExclusive(&queueLock);
-    if(cancel) {releaseButtons();requestGameplayCancel();wasActive=false;}
+    if(cancel) {releaseButtons();requestGameplayCancel(true);wasActive=false;}
     if(!active) {restoreUiSurfaces();return;}
     if(uiTicks<120)++uiTicks;
     // Explicit isolated-run fixture. Invoke the game's normal load request on
@@ -159,13 +162,7 @@ static void uiUpdate(MyGUI::Gui* self,float seconds) {
     // Only the explicit test-start path accepts default character creation.
     // Normal gameplay and existing saves never enter this bootstrap.
     if(testStart[0] && testLoadAttempted && gui && !gui->isLoading()) {
-        if(gui->isCharacterEditorMode() && gui->characterEditor && !testEditorConfirmed) {
-            if(!testEditorAfter)testEditorAfter=now+5000;
-            if(now>=testEditorAfter && gui->characterEditor->characterEntityUpdated) {
-                testEditorConfirmed=true;if(note)note("Accepting default character for disposable fixture");
-                gui->characterEditor->confirmButton(0);
-            }
-        } else if(character && !gui->isCharacterEditorMode() && testSave[0] && !testFixtureSaved) {
+        if(character && !gui->isCharacterEditorMode() && testSave[0] && !testFixtureSaved) {
             if(!testSaveAfter)testSaveAfter=now+10000;
             if(now>=testSaveAfter)if(SaveManager* manager=SaveManager::getSingleton()) {
                 testFixtureSaved=true;
@@ -175,13 +172,13 @@ static void uiUpdate(MyGUI::Gui* self,float seconds) {
     }
     if(active) for(unsigned i=0;i<available;++i) {
         OkvrFrameInput& input=batch[i].input;
-        if(now-batch[i].submitted>200) {releaseButtons();requestGameplayCancel();wasActive=false;continue;}
+        if(now-batch[i].submitted>200) {releaseButtons();requestGameplayCancel(true);wasActive=false;continue;}
         lastFreshInput=batch[i].submitted;
         updateUi(input,next,character);
         submitGameplay(input,next);
     }
     if(held && now-lastFreshInput>200) {releaseButtons();wasActive=false;}
-    if(now-lastFreshInput>200) requestGameplayCancel();
+    if(now-lastFreshInput>200) requestGameplayCancel(true);
     // Refresh read-only visibility even when there are no input packets.
     if(gui) {
         MyGUI::InputManager* manager=MyGUI::InputManager::getInstancePtr();
@@ -204,6 +201,18 @@ static void titleShow(TitleScreen* self,bool on) {
     originalTitleShow(self,on);
     if(on) {uiInitialized=true;if(note)note("Title screen initialization completed; native UI consumer enabled");}
 }
+static void editorUpdate(CharacterEditWindow* self) {
+    originalEditorUpdate(self);
+    // Character creation precedes ForgottenGUI. Use the editor's own update
+    // callback and a loaded native appearance, not the in-game GUI singleton.
+    if(!testStart[0] || !testLoadAttempted || testEditorConfirmed || !self->character)return;
+    AppearanceBase* appearance=self->character->getAppearance();
+    if(!appearance || appearance->failedToLoad() || !appearance->getBody())return;
+    if(!testEditorAfter)testEditorAfter=GetTickCount64()+5000;
+    if(GetTickCount64()<testEditorAfter)return;
+    testEditorConfirmed=true;if(note)note("Accepting default character for disposable fixture");
+    self->confirmButton(0);
+}
 bool initializeUi(void (*logger)(const char*)) {
     note=logger;
     const DWORD testStartSize=GetEnvironmentVariableA("OKVR_TEST_START",testStart,sizeof(testStart));
@@ -217,6 +226,7 @@ bool initializeUi(void (*logger)(const char*)) {
     }
     if(!hooked) {
         if(KenshiLib::AddHook(KenshiLib::GetRealAddress(&TitleScreen::_NV_show),titleShow,&originalTitleShow)!=KenshiLib::SUCCESS) return false;
+        if(KenshiLib::AddHook(KenshiLib::GetRealAddress(&CharacterEditWindow::update),editorUpdate,&originalEditorUpdate)!=KenshiLib::SUCCESS)return false;
         HMODULE module=GetModuleHandleW(L"MyGUIEngine_x64.dll");
         FARPROC address=module?GetProcAddress(module,"?frameEvent@Gui@MyGUI@@QEAAXM@Z"):0;
         if(!address || KenshiLib::AddHook(reinterpret_cast<void*>(address),uiUpdate,reinterpret_cast<void**>(&originalUpdate))!=KenshiLib::SUCCESS) return false;

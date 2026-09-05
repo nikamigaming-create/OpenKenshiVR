@@ -6,7 +6,10 @@
 #include <float.h>
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <kenshi/Character.h>
+#include <kenshi/CharacterHuman.h>
+#include <kenshi/Inventory.h>
 #include <kenshi/CharMovement.h>
 #include <kenshi/CharStats.h>
 #include <kenshi/Gear.h>
@@ -34,6 +37,10 @@ int64_t previousTime=0;uint64_t previousFrame=0;
 ULONGLONG nextStrike=0;
 ULONGLONG nextShot=0;
 bool ownsRangedMode=false;
+bool weaponButtonHeld=false;
+bool drawOwned=false,reportedIdleSheathe=false;
+OkvrObjectKey drawOwner={},drawItem={};
+__declspec(thread) bool equipmentTransition=false;
 MovementMode savedMovementMode=MOVE_NORMAL;
 SRWLOCK controlLock=SRWLOCK_INIT;
 OkvrObjectKey controlOwner={};ULONGLONG controlUntil=0;
@@ -46,7 +53,42 @@ struct ActionPacket {OkvrFrameInput input;OkvrGameState state;ULONGLONG submitte
 ActionPacket actionPackets[32];unsigned actionCount=0;
 bool actionCancel=true;
 void (*movementOriginal)(CharMovement*,float)=0;
+void (*sheatheOriginal)(CharacterHuman*)=0;
+void (*unequipOriginal)(CharacterHuman*,const std::string&,Item*)=0;
 bool sameKey(const OkvrObjectKey& key,const hand& h) {return key.type==unsigned(h.type)&&key.container==h.container&&key.containerSerial==h.containerSerial&&key.index==h.index&&key.serial==h.serial;}
+bool sameKey(const OkvrObjectKey& a,const OkvrObjectKey& b) {return a.type==b.type && a.container==b.container && a.containerSerial==b.containerSerial && a.index==b.index && a.serial==b.serial;}
+OkvrObjectKey keyOf(const hand& h) {OkvrObjectKey key={unsigned(h.type),h.container,h.containerSerial,h.index,h.serial};return key;}
+void drawIntent(Character* self,Item* weapon) {
+    AcquireSRWLockExclusive(&controlLock);drawOwned=self && weapon;reportedIdleSheathe=false;
+    if(drawOwned){drawOwner=keyOf(self->getHandle());drawItem=keyOf(weapon->getHandle());}ReleaseSRWLockExclusive(&controlLock);
+}
+bool ownedEquipment(Character* self,Inventory* inventory,Item* weapon) {
+    if(!self || !inventory || !weapon || !weapon->isEquipped || !sameHandle(weapon->getInventoryWeAreIn(),self->getHandle()))return false;
+    InventorySection* section=inventory->getSection(weapon->inventorySection);
+    return section && section->getInventory()==inventory && section->hasItem(weapon);
+}
+void sheatheHook(CharacterHuman* self) {
+    // Native idle AI otherwise puts a deliberately drawn VR weapon away in
+    // the same simulation update. Equipment removal and explicit B bypass
+    // this intent; tracking/focus loss clears it without retaining pointers.
+    // A render hitch stops combat input, but must not act as a sheathe button.
+    Weapon* weapon=self?self->getCurrentWeapon():0;
+    AcquireSRWLockShared(&controlLock);
+    const bool hold=!equipmentTransition && drawOwned && self && weapon && sameKey(drawOwner,self->getHandle()) && sameKey(drawItem,weapon->getHandle());
+    ReleaseSRWLockShared(&controlLock);
+    if(hold && !self->isDead() && !self->isUnconcious() && ownedEquipment(self,self->getInventory(),weapon)) {
+        AcquireSRWLockExclusive(&controlLock);const bool report=!reportedIdleSheathe;reportedIdleSheathe=true;ReleaseSRWLockExclusive(&controlLock);
+        if(report && note)note("VR weapon hold: native idle sheathe suppressed");return;
+    }
+    sheatheOriginal(self);
+}
+void unequipHook(CharacterHuman* self,const std::string& section,Item* weapon) {
+    AcquireSRWLockExclusive(&controlLock);
+    if(drawOwned && self && weapon && sameKey(drawOwner,self->getHandle()) && sameKey(drawItem,weapon->getHandle()))drawOwned=false;
+    ReleaseSRWLockExclusive(&controlLock);
+    struct Transition {bool previous;Transition():previous(equipmentTransition){equipmentTransition=true;}~Transition(){equipmentTransition=previous;}} transition;
+    unequipOriginal(self,section,weapon);
+}
 bool manualControl(Character* c) {
     if(!c)return false;
     AcquireSRWLockShared(&controlLock);const bool result=GetTickCount64()<controlUntil && sameKey(controlOwner,c->getHandle());ReleaseSRWLockShared(&controlLock);return result;
@@ -159,18 +201,25 @@ bool initializeGameplay(void (*haptic)(uint32_t,float,float),void (*logger)(cons
     if(!shootOriginal && KenshiLib::AddHook(KenshiLib::GetRealAddress(&GunClass::shoot),shootHook,&shootOriginal)!=KenshiLib::SUCCESS) return false;
     if(!movementOriginal && KenshiLib::AddHook(KenshiLib::GetRealAddress(&CharMovement::_NV_update),movementHook,&movementOriginal)!=KenshiLib::SUCCESS) return false;
     if(!rangedOriginal && KenshiLib::AddHook(KenshiLib::GetRealAddress(&RangedCombatClass::updateT),rangedHook,&rangedOriginal)!=KenshiLib::SUCCESS) return false;
+    if(!sheatheOriginal && KenshiLib::AddHook(KenshiLib::GetRealAddress(&CharacterHuman::_NV_sheatheWeapon),sheatheHook,&sheatheOriginal)!=KenshiLib::SUCCESS)return false;
+    if(!unequipOriginal && KenshiLib::AddHook(KenshiLib::GetRealAddress(&CharacterHuman::_NV_unequipItem),unequipHook,&unequipOriginal)!=KenshiLib::SUCCESS)return false;
     return true;
 }
 void disableGameplay(){AcquireSRWLockExclusive(&controlLock);controlUntil=0;ReleaseSRWLockExclusive(&controlLock);}
-void requestGameplayCancel(){disableGameplay();AcquireSRWLockExclusive(&inputLock);actionCancel=true;actionCount=0;ReleaseSRWLockExclusive(&inputLock);}
+void requestGameplayCancel(bool preserveDrawIntent){disableGameplay();if(!preserveDrawIntent)drawIntent(0,0);AcquireSRWLockExclusive(&inputLock);actionCancel=true;actionCount=0;ReleaseSRWLockExclusive(&inputLock);}
 void submitGameplay(const OkvrFrameInput& input,const OkvrGameState& state) {
-    if(!input.active || !input.focused || !input.worldTrackingValid){requestGameplayCancel();return;}
+    if(!input.active || !input.focused){requestGameplayCancel();return;}
+    const bool rightTracked=input.hands[1].tracked && poseValid(input.hands[1].grip);
+    if(!input.worldTrackingValid){if(!rightTracked)drawIntent(0,0);requestGameplayCancel(true);return;}
+    AcquireSRWLockExclusive(&controlLock);
+    if(drawOwned && (!sameKey(drawOwner,input.rigCharacterKey) || !rightTracked))drawOwned=false;
+    ReleaseSRWLockExclusive(&controlLock);
     AcquireSRWLockExclusive(&inputLock);
     if(actionCount==32){actionCount=0;actionCancel=true;}
     ActionPacket& packet=actionPackets[actionCount++];packet.input=input;packet.state=state;packet.submitted=GetTickCount64();
     ReleaseSRWLockExclusive(&inputLock);
 }
-void cancelGameplay(){disableGameplay();stopMovement();stopRanged();wasActive=false;triggerHeld=false;interactHeld=false;armed=false;previousValid=false;previousTime=0;previousFrame=0;}
+void cancelGameplay(){disableGameplay();stopMovement();stopRanged();wasActive=false;triggerHeld=false;interactHeld=false;weaponButtonHeld=false;armed=false;previousValid=false;previousTime=0;previousFrame=0;}
 void updateGameplay(const OkvrFrameInput& input,const OkvrGameState& state,Character* self) {
     const bool blocked=state.loading||state.uiCaptured||state.uiModal||state.uiDialogue||state.uiCharacterEditor||input.uiInteractionActive;
     const bool active=input.active&&input.focused&&input.worldTrackingValid&&!blocked&&self&&!self->isDestroyed()&&self->isPlayerCharacter()&&!self->isDead()&&!self->isUnconcious()&&poseValid(input.worldTrackingOrigin)&&poseValid(input.head);
@@ -182,6 +231,30 @@ void updateGameplay(const OkvrFrameInput& input,const OkvrGameState& state,Chara
     const auto& rightInput=input.hands[1];
     const bool trigger=rightInput.select||rightInput.trigger>.65f;
     const bool triggerEdge=same&&trigger&&!triggerHeld;triggerHeld=trigger;wasActive=true;previousFrame=input.frameId;
+    const bool weaponButton=rightInput.secondary!=0;
+    const bool weaponEdge=same && weaponButton && !weaponButtonHeld;weaponButtonHeld=weaponButton;
+    if(weaponEdge && rightInput.tracked) {
+        previousValid=false;stopRanged();
+        if(self->getCurrentWeapon()) {
+            drawIntent(0,0);self->sheatheWeapon();if(note)note("VR weapon command: native sheathe");
+        } else if(Inventory* inventory=self->getInventory()) {
+            Weapon* candidate=inventory->getPrimaryWeapon();if(!candidate)candidate=inventory->getSecondaryWeapon();
+            // The native inventory's loose-item list excludes equipped slots.
+            // Validate membership in the owning equipment section instead.
+            if(!ownedEquipment(self,inventory,candidate)) {
+                lektor<Item*> equipped;inventory->getEquippedWeapons(equipped);candidate=0;
+                for(unsigned i=0;i<equipped.size();++i)if(equipped[i] && ownedEquipment(self,inventory,equipped[i]))if(Weapon* found=equipped[i]->isWeapon()){candidate=found;break;}
+            }
+            const bool owned=ownedEquipment(self,inventory,candidate);
+            if(candidate && note){char message[512];_snprintf_s(message,sizeof(message),_TRUNCATE,"VR draw candidate: %s section=%s owned=%u",candidate->getName().c_str(),candidate->inventorySection.c_str(),unsigned(owned));note(message);}
+            if(owned) {
+                const std::string sectionName=candidate->inventorySection;
+                const bool accepted=self->drawWeapon(candidate,sectionName);
+                if(accepted && self->getCurrentWeapon()==candidate)drawIntent(self,candidate);
+                if(note)note(accepted?"VR weapon command: native draw accepted":"VR weapon command: native draw declined");
+            } else if(note)note("VR weapon command: no equipped weapon available");
+        }
+    }
     const float units=input.unitsPerMeter;const auto origin=vec(input.worldTrackingOrigin.position);const auto rotation=quat(input.worldTrackingOrigin.orientation);
     const bool interact=rightInput.primary!=0,interactEdge=same && interact && !interactHeld;interactHeld=interact;
     if(interactEdge && rightInput.aimTracked && poseValid(rightInput.aim) && ou && ou->player) {

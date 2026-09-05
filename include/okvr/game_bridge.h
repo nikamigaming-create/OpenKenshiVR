@@ -5,7 +5,7 @@
 #pragma pack(push,8)
 // This header is shared with the VS2010 adapter. No C++ library objects or
 // ownership cross the module boundary. All matrices are row-major.
-#define OKVR_GAME_ABI 8u
+#define OKVR_GAME_ABI 9u
 #define OKVR_MAX_UI_SURFACES 24u
 enum OkvrUiSurfaceKind { OKVR_SURFACE_WINDOW=1,OKVR_SURFACE_WRIST=2,OKVR_SURFACE_ADORNMENT=3,OKVR_SURFACE_DRAG=4 };
 struct OkvrUiSurfaceInfo {
@@ -76,6 +76,10 @@ struct OkvrGameState {
     uint32_t uiSurfaceCount;
     OkvrUiSurfaceInfo uiSurfaces[OKVR_MAX_UI_SURFACES];
     OkvrPose absoluteTrackingOrigin;
+    // Final solver targets and native wrists, XR LOCAL metres, native wrist axes.
+    OkvrPose handTarget[2],handActual[2];
+    float handReachClamp[2],handSolveError[2];
+    uint32_t rigMode,gamePaused;
 };
 enum OkvrRenderEvent {OKVR_RENDER_ENTER=1,OKVR_RENDER_LEAVE=2,OKVR_RENDER_BIND_VERTEX=3};
 enum OkvrRenderKind {OKVR_RENDER_SHARED=0,OKVR_RENDER_WORLD=1,OKVR_RENDER_SCREEN=2,OKVR_RENDER_OBJECT=3};

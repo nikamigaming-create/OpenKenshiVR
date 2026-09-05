@@ -12,6 +12,14 @@ Sources: [Microsoft D3D11 options](https://learn.microsoft.com/en-us/windows/win
 
 ## Kenshi integration
 
+Held rigid items use the game's authored skeletal tag point, composed with the
+body's scene-relative transform after the tracked bones are published. A new
+item's scene node may still contain a temporary placement transform, so it is
+not a valid source for a wrist-to-item offset. The adapter explicitly refreshes
+the moved node's world matrix and culling bounds before rendering, then restores
+the native node state with the rest of the rig transaction. Gameplay receives
+the same item pose in absolute game coordinates.
+
 The DXBC converter is a tested building block. It generates a geometry shader
 from the original vertex output signature, copies each triangle to two eye layers,
 and applies `eyeVP * inverse(centerVP)` for world draws. Screen-space draws keep
@@ -84,6 +92,12 @@ Remaining rendering work:
 - GPU measurements of the synthetic probe are not a Kenshi FPS prediction.
 
 ## Private diagnostics
+
+Eye and culling far distances preserve the native camera configuration. SkyX
+sizes its dome from that distance; a shorter arbitrary cap clips the central
+sky and exposes old HDR pixels. A two-frame GPU regression checks fresh sky
+coverage without clearing colour, including the previous cap as a negative
+control. Temporal history and native sky materials retain their normal policy.
 
 `run-game.ps1` enables opt-in capture in `local/game-run/captures`.
 Create `capture-request.txt` there to save both actual final eyes after submission;

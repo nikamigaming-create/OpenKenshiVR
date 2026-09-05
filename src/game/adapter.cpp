@@ -110,6 +110,7 @@ static int beginFrame(const OkvrFrameInput* input,OkvrGameState* output) {
     output->renderCamera=reinterpret_cast<uint64_t>(camera);
     output->cameraFar=camera->getFarClipDistance();
     output->worldScale=1;
+    output->gamePaused=ou && ou->isPaused();
     Character* character=ou && ou->initialized && ou->player ? ou->player->selectedCharacter.getCharacter() : 0;
     if(character && character->isDestroyed()) character=0;
     if(character) {
