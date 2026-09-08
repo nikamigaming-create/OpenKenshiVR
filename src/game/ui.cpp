@@ -58,8 +58,10 @@ static void updateUi(const OkvrFrameInput& input,OkvrGameState& output,Character
     const unsigned replies=(input.hands[1].primary?1:0)|(input.hands[0].primary?2:0)|(input.hands[0].secondary?4:0)|(input.hands[1].stickClick?8:0);
     const bool enabled=input.active && input.focused && manager && !output.loading;
     const bool dialogueAtStart=gui && gui->inDialogue();
-    const unsigned pressed=enabled && wasActive?shortcuts&~previousShortcuts:0;
-    const unsigned replyPressed=enabled && wasActive?replies&~previousReplies:0;
+    // A face button used as the pointer's contextual click must not also
+    // activate a response, toggle inventory, or pause the simulation.
+    const unsigned pressed=enabled && wasActive && !input.uiInteractionActive?shortcuts&~previousShortcuts:0;
+    const unsigned replyPressed=enabled && wasActive && !input.uiInteractionActive?replies&~previousReplies:0;
     previousShortcuts=shortcuts;
     previousReplies=replies;
     if(!enabled) {releaseButtons();wasActive=false;}

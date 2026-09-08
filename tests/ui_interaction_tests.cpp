@@ -80,6 +80,25 @@ int main() {
         // while held. Releasing must preserve its final world transform.
         auto pose=space.panels.at(18).surface.pose;
         auto assign=[](OkvrPose& out,Pose p){out.position[0]=p.position.x;out.position[1]=p.position.y;out.position[2]=p.position.z;out.orientation[0]=p.orientation.x;out.orientation[1]=p.orientation.y;out.orientation[2]=p.orientation.z;out.orientation[3]=p.orientation.w;};
+        // Exercise the complete wrist route, including hit selection and native
+        // events. A mount-only check missed contradictory hand ownership gates.
+        UiSpace wristSpace;auto wristGame=game;auto wristControls=controls;
+        wristGame.uiSurfaceCount=1;wristSpace.sync(wristGame,wristControls);
+        const auto wristAim=compose(wristSpace.panels.at(17).surface.pose,{{0,0,.3f},{}});
+        assign(wristControls.hands[1].aim,wristAim);
+        wristControls.hands[0].aimTracked=0;
+        wristSpace.input(wristControls,.011f);wristSpace.input(wristControls,.011f);
+        require(wristSpace.pointerHand==1 && wristSpace.pointer.hover,"Right pointer must hover over the left forearm HUD");
+        wristControls.hands[1].trigger=1;wristSpace.input(wristControls,.011f);
+        require(wristSpace.pointer.captured && count(wristSpace.pointer,UiEventKind::Down,0)==1,"Right trigger must deliver a native wrist click");
+        require(wristControls.uiInteractionActive && wristControls.uiTargetId==17,"Wrist click must reserve gameplay input and identify the native HUD");
+        wristControls.hands[0].tracked=0;wristSpace.sync(wristGame,wristControls);wristSpace.input(wristControls,.011f);
+        require(!wristSpace.pointer.captured && count(wristSpace.pointer,UiEventKind::Up,0)==1,"Losing the HUD arm must release its captured click");
+        wristControls.hands[0].tracked=wristControls.hands[0].aimTracked=1;
+        wristControls.hands[1].aimTracked=0;wristControls.hands[1].trigger=0;
+        assign(wristControls.hands[0].aim,wristAim);wristControls.hands[0].trigger=1;
+        wristSpace.sync(wristGame,wristControls);wristSpace.input(wristControls,.011f);wristSpace.input(wristControls,.011f);
+        require(!wristSpace.pointer.hover && !wristSpace.pointer.captured,"The HUD arm cannot operate its own wrist display");
         assign(controls.hands[1].aim,compose(pose,{{0,0,.5f},{}}));
         assign(controls.hands[1].grip,uiPose(controls.hands[1].aim));
         space.input(controls,.011f);space.input(controls,.011f);controls.hands[1].squeeze=1;space.input(controls,.011f);

@@ -22,7 +22,11 @@ the same item pose in absolute game coordinates.
 
 The DXBC converter is a tested building block. It generates a geometry shader
 from the original vertex output signature, copies each triangle to two eye layers,
-and applies `eyeVP * inverse(centerVP)` for world draws. Screen-space draws keep
+and applies the equivalent eye transform for world draws. Affine camera/origin
+transforms cancel before inversion of the projection, avoiding precision loss
+from inverting a projected matrix at large native world coordinates. GPU sky
+coverage checks include the observed elevated scene origin and a translated,
+rotated origin. Screen-space draws keep
 their clip coordinates. Original vertex work executes once per original vertex
 invocation; the geometry stage duplicates primitives on the GPU. Actual game
 cost must be measured before choosing the final stereo path.
@@ -38,7 +42,9 @@ distances and broader resource types need explicit adapters. The converter is
 connected to the game's draw calls, with unsupported frames rejected explicitly.
 
 The pixel variant must use the eye register/component reflected from its producing
-geometry shader. Cache variants by original pixel shader **and** this binding.
+geometry shader. Original varying registers and masks are checked on both sides
+of the generated geometry stage. Cache pixel variants by original shader, this
+binding and the deferred-lighting depth policy.
 Choosing an eye register from the pixel shader alone silently selected the wrong
 layer for a no-input pixel shader; the GPU regression now covers that case and
 texture slot 31. Unused pixel signature entries are removed when they occupy the
@@ -68,6 +74,48 @@ outside compositor scene/quad scopes. The observed `Deferred_VP` plus
 local light volumes receive the world route. Leaving the main light shared made
 it sample flat geometry buffers after geometry writes had moved to eye arrays.
 Shadow construction remains shared.
+
+The native deferred-lighting shaders discard normalized radial depth below
+`1e-5`. At the installed game's 120000-unit far plane and 8.55 units per metre,
+that excludes geometry within about 14 cm, even though the VR near plane is 3 cm.
+Actual geometry-buffer captures showed valid near head/hair triangles in this
+range while the lighting output retained earlier-frame pixels. The five known
+lighting programs now reject only non-positive depth. A bounded DXBC adapter
+requires the observed subtraction/comparison/discard sequence, including the
+independent multiply scheduled by three variants; unknown forms fail explicitly.
+GPU tests retain empty background and distant geometry while lighting near
+surfaces. This fixes stale lighting, not the visibility of the player's head.
+
+The same captured lighting pass exposed stale native frustum rays: their far
+corner ratios described a much narrower view than the custom VR projection.
+The lighting adapter now reconstructs each sampled position from that eye's
+projection and pose. Because native geometry stores radial distance from the
+center camera, it intersects the eye ray with the corresponding distance sphere
+instead of treating that value as eye-relative depth. Native camera-relative
+lighting and shadow transforms then consume that reconstructed position. The
+main light's depth output also uses the actual eye projection.
+
+This adapter validates the reflected depth texture, matrix binding and bounded
+reconstruction instruction sequence; unsupported forms fail explicitly. The
+eye matrices belong to the current submitted frame. Tests compare reconstructed
+pixel positions and depth against independent asymmetric, rotated-eye fixtures,
+including a negative case using the stale narrow rays. The owned shader audit
+checks all five main/local lighting variants without distributing their source.
+
+Head and torso visibility is scoped to the first-person view. Their bones and
+the original mesh remain intact. For the selected character's body and clothing,
+the adapter builds a private index list from the native bone assignments. A
+triangle remains in the eye view only when all three corners are weighted to
+limbs, excluding skin blended into the hidden torso. Original vertices, skinning,
+materials and equipped
+item geometry are retained. The selected character's hair is omitted from that
+view. Unknown geometry falls back to native rendering and reports the failure.
+
+The index list is selected inside the native renderable scope, with exception-safe
+restoration and retained resource references. Shadow passes and other cameras
+receive the complete original operation. No head or torso bones are shrunk, and
+no shadow caster is disabled. Current-eye motion and visible shadow evidence
+remain required for acceptance.
 
 The center projection must be `getProjectionMatrixWithRSDepth()`, matching
 OGRE's right-handed shader auto-parameters with D3D depth. The API-specific

@@ -37,8 +37,101 @@ std::vector<uint8_t> compile(const std::string& source,const char* profile) {
         throw std::runtime_error(error?static_cast<const char*>(error->GetBufferPointer()):"Stereo shader compilation failed");
     auto begin=static_cast<const uint8_t*>(code->GetBufferPointer()); return {begin,begin+code->GetBufferSize()};
 }
+void reconstructRadialDepth(std::vector<std::string>& code,ID3D11ShaderReflection* reflection,
+                            unsigned temporary,const std::string& eye) {
+    // Native geometry stores distance from the center camera. Reconstruct the
+    // intersection of that sphere with the actual eye ray; simply multiplying
+    // an eye ray by center distance shifts shadows at close range.
+    auto variable=reflection->GetVariableByName("inverseView");D3D11_SHADER_VARIABLE_DESC matrix{};
+    if(FAILED(variable->GetDesc(&matrix)))variable=reflection->GetVariableByName("viewMatrix");
+    if(FAILED(variable->GetDesc(&matrix)) || matrix.Size!=64 || matrix.StartOffset%16)
+        throw std::runtime_error("Lighting camera-relative matrix is unavailable");
+    D3D11_SHADER_BUFFER_DESC buffer{};variable->GetBuffer()->GetDesc(&buffer);
+    D3D11_SHADER_INPUT_BIND_DESC binding{};
+    if(FAILED(reflection->GetResourceBindingDescByName(buffer.Name,&binding)))throw std::runtime_error("Lighting matrix buffer is unavailable");
+    const std::string cb="cb"+std::to_string(binding.BindPoint);
+    const unsigned matrixRow=matrix.StartOffset/16;
+    D3D11_SHADER_DESC desc{};reflection->GetDesc(&desc);
+    unsigned depthSlot=32;
+    for(unsigned i=0;i<desc.BoundResources;++i) {
+        D3D11_SHADER_INPUT_BIND_DESC resource{};reflection->GetResourceBindingDesc(i,&resource);
+        if(resource.Type==D3D_SIT_TEXTURE && (std::strcmp(resource.Name,"gBuf2")==0 || std::strcmp(resource.Name,"$gBuf2")==0))depthSlot=resource.BindPoint;
+    }
+    if(depthSlot>=32)throw std::runtime_error("Lighting radial depth texture is unavailable");
+    size_t sample=code.size(),position=code.size();std::string coordinates,destination,distance;
+    for(size_t i=0;i<code.size();++i) {
+        if(code[i].rfind("sample ",0)==0) {
+            auto a=operands(code[i].substr(7));
+            if(a.size()==4 && a[2].rfind("t"+std::to_string(depthSlot)+".",0)==0) {
+                if(sample!=code.size())throw std::runtime_error("Ambiguous lighting depth read");
+                sample=i;coordinates=a[1];
+            }
+        }
+        if(i<2 || i+2>=code.size() || code[i].rfind("dp4 ",0)!=0)continue;
+        const auto a=operands(code[i].substr(4));if(a.size()!=3)continue;
+        bool match=true;unsigned rows=0;
+        for(unsigned j=0;j<3;++j) {
+            if(code[i+j].rfind("dp4 ",0)!=0){match=false;break;}
+            auto b=operands(code[i+j].substr(4));
+            if(b.size()!=3 || b[1]!=a[1]){match=false;break;}
+            for(unsigned row=0;row<3;++row)if(b[2]==cb+"["+std::to_string(matrixRow+row)+"].xyzw" &&
+                b[0]==a[0].substr(0,a[0].find('.'))+"."+"xyz"[row])rows|=1u<<row;
+        }
+        match=match && rows==7;
+        const std::string reg=a[1].substr(0,a[1].find('.'));
+        if(!match || code[i-1].rfind("mov "+reg+".w, l(",0)!=0 || code[i-2].rfind("mul ",0)!=0)continue;
+        auto scaled=operands(code[i-2].substr(4));
+        if(scaled.size()!=3 || scaled[0]!=reg+".xyz")continue;
+        const std::regex scalar(R"(^r\d+\.([xyzw])\1\1\1$)");
+        auto vector=[&](const std::string& value) {const auto prefix=reg+".";if(value.rfind(prefix,0)!=0 || value.size()!=prefix.size()+4)return false;
+            const auto lanes=value.substr(prefix.size(),3);return lanes[0]!=lanes[1] && lanes[0]!=lanes[2] && lanes[1]!=lanes[2];};
+        if(vector(scaled[1]) && std::regex_match(scaled[2],scalar))distance=scaled[2];
+        else if(vector(scaled[2]) && std::regex_match(scaled[1],scalar))distance=scaled[1];
+        else continue;
+        if(position!=code.size())throw std::runtime_error("Ambiguous lighting position reconstruction");
+        position=i-2;destination=reg;
+    }
+    if(sample>=position || position==code.size())throw std::runtime_error("Unsupported lighting radial reconstruction");
+    const auto reg=[&](unsigned i){return "r"+std::to_string(temporary+i);};
+    const auto uv=reg(0),point=reg(1),direction=reg(2),origin=reg(3),work=reg(4),row=reg(5),ndc=reg(6);
+    auto select=[&](unsigned left,unsigned right) {return "movc "+row+".xyzw, "+eye+", cb13["+std::to_string(right)+"].xyzw, cb13["+std::to_string(left)+"].xyzw\n";};
+    std::string reconstruct="mov "+uv+".w, "+distance+"\n";
+    reconstruct+="mad "+ndc+".xy, "+uv+".xyxx, l(2.000000,-2.000000,0,0), l(-1.000000,1.000000,0,0)\nmov "+ndc+".zw, l(0,0,0,1.000000)\n";
+    for(unsigned i=0;i<4;++i)reconstruct+=select(1+i,5+i)+"dp4 "+point+"."+"xyzw"[i]+", "+ndc+".xyzw, "+row+".xyzw\n";
+    reconstruct+="div "+point+".xyz, "+point+".xyzx, "+point+".wwww\n";
+    reconstruct+="movc "+origin+".xyz, "+eye+", cb13[18].xyzx, cb13[17].xyzx\n";
+    reconstruct+="add "+direction+".xyz, "+point+".xyzx, -"+origin+".xyzx\n";
+    reconstruct+="dp3 "+work+".x, "+direction+".xyzx, "+direction+".xyzx\nrsq "+work+".x, "+work+".x\n";
+    reconstruct+="mul "+direction+".xyz, "+direction+".xyzx, "+work+".xxxx\n";
+    reconstruct+="dp3 "+work+".x, "+origin+".xyzx, "+direction+".xyzx\ndp3 "+work+".y, "+origin+".xyzx, "+origin+".xyzx\n";
+    reconstruct+="mul "+work+".z, "+uv+".w, "+uv+".w\nmad "+work+".y, "+work+".x, "+work+".x, -"+work+".y\n";
+    reconstruct+="add "+work+".y, "+work+".y, "+work+".z\nmax "+work+".y, "+work+".y, l(0)\nsqrt "+work+".y, "+work+".y\n";
+    reconstruct+="add "+work+".x, -"+work+".x, "+work+".y\nmad "+point+".xyz, "+direction+".xyzx, "+work+".xxxx, "+origin+".xyzx\n";
+    reconstruct+="mov "+point+".w, l(1.000000)\nmov "+destination+".xyz, "+point+".xyzx\n";
+    std::string eyeDepth=select(11,15)+"dp4 "+work+".x, "+point+".xyzw, "+row+".xyzw\n";
+    eyeDepth+=select(12,16)+"dp4 "+work+".y, "+point+".xyzw, "+row+".xyzw\ndiv oDepth, "+work+".x, "+work+".y\n";
+    std::vector<std::string> rewritten;
+    unsigned depthWrites=0;
+    auto append=[&](const std::string& text) {std::istringstream lines(text);std::string line;while(std::getline(lines,line))if(!line.empty())rewritten.push_back(line);};
+    for(size_t i=0;i<code.size();++i) {
+        if(i==sample)append("mov "+uv+".xy, "+coordinates);
+        if(i==position)append(reconstruct);
+        else if(code[i].rfind("div oDepth,",0)==0) {
+            if(i<=position || ++depthWrites>1)throw std::runtime_error("Unsupported lighting output depth order");
+            append(eyeDepth);
+        }
+        else if(code[i].find("oDepth")!=std::string::npos)throw std::runtime_error("Unsupported lighting output depth instruction");
+        else append(code[i]);
+    }
+    code.swap(rewritten);
 }
-StereoPixelShader makeStereoPixelShader(const void* data,size_t size,StereoEyeBinding eye) {
+}
+bool isDeferredLightingProgram(const std::string& name) {
+    return name=="Deferred_MainLight_RTW" || name=="Deferred_MainLight_CSM" || name=="Deferred_MainLight_NoShadow" ||
+           name=="Deferred_MainLight_HLSL" || name=="Deferred_MainLight_CSM_HLSL" || name=="Deferred_MainLight_HLSL_NoShadow" ||
+           name=="Deferred_Light_FP" || name=="Deferred_Spotlight_FP";
+}
+StereoPixelShader makeStereoPixelShader(const void* data,size_t size,StereoEyeBinding eye,bool nearGeometry,bool radialGeometry) {
     auto reflection=reflect(data,size); D3D11_SHADER_DESC desc{}; reflection->GetDesc(&desc);
     if(D3D11_SHVER_GET_TYPE(desc.Version)!=D3D11_SHVER_PIXEL_SHADER) throw std::runtime_error("Pixel shader expected");
     StereoPixelShader result;result.eye=eye;
@@ -142,10 +235,40 @@ StereoPixelShader makeStereoPixelShader(const void* data,size_t size,StereoEyeBi
         if(line.rfind("dcl_",0)==0) headerText+=line+'\n';
         else instructions.push_back(line);
     }
-    if(temps>4094) throw std::runtime_error("No free stereo temporary registers");
+    if(nearGeometry) {
+        // The native lighting pass rejects normalized radial depths below
+        // 1e-5 (14 cm at the owned game's far plane). VR's near plane is closer.
+        // Change only its verified subtract/compare/discard sequence: zero is
+        // the cleared background; every positive geometry depth needs lighting.
+        const std::regex threshold(R"(^add (r\d+\.[xyzw]), (r\d+\.[xyzw]), l\(0xb727c5ac\)$)",std::regex::icase);
+        const std::regex zero(R"(^l\((0|0x0+|0\.0+)\)$)",std::regex::icase);
+        unsigned changed=0;
+        for(size_t i=0;i+2<instructions.size();++i) {
+            std::smatch match;if(!std::regex_match(instructions[i],match,threshold))continue;
+            const auto dest=match[1].str(),depth=match[2].str();
+            size_t test=i+1;
+            // Some native variants schedule their depth-to-distance multiply
+            // between subtraction and comparison. Accept it only when it
+            // neither reads nor writes the changed temporary component.
+            if(instructions[test].rfind("mul ",0)==0) {
+                const std::regex reg(R"((r\d+)\.([xyzw]+))");bool touches=false;
+                for(std::sregex_iterator r(instructions[test].begin(),instructions[test].end(),reg),end;r!=end;++r)
+                    if((*r)[1].str()==dest.substr(0,dest.size()-2) && (*r)[2].str().find(dest.back())!=std::string::npos)touches=true;
+                if(touches)continue;++test;
+            }
+            if(test+1>=instructions.size() || instructions[test].rfind("lt ",0)!=0 || instructions[test+1]!="discard_nz "+dest)continue;
+            const auto compare=operands(instructions[test].substr(3));
+            if(compare.size()!=3 || compare[0]!=dest || compare[1]!=dest || !std::regex_match(compare[2],zero))continue;
+            instructions[i]="mov "+dest+", "+depth;
+            instructions[test]="ge "+dest+", l(0), "+dest;++changed;
+        }
+        if(changed!=1)throw std::runtime_error("Deferred lighting depth rejection does not match the supported contract");
+    }
+    if(temps>4087) throw std::runtime_error("No free stereo temporary registers");
+    if(radialGeometry)reconstructRadialDepth(instructions,reflection.Get(),temps+2,"v"+std::to_string(eye.registerIndex)+"."+component);
     headerText+="dcl_input_ps constant v"+std::to_string(eye.registerIndex)+"."+component+"\n";
-    headerText+="dcl_constantbuffer CB13[1], immediateIndexed\n";
-    headerText+="dcl_temps "+std::to_string(temps+2)+"\n";
+    headerText+="dcl_constantbuffer CB13["+std::to_string(radialGeometry?19:1)+"], immediateIndexed\n";
+    headerText+="dcl_temps "+std::to_string(temps+(radialGeometry?9:2))+"\n";
     const std::string location="r"+std::to_string(temps),layer="r"+std::to_string(temps+1);
     for(auto& instruction:instructions) {
         auto space=instruction.find(' ');
@@ -213,6 +336,23 @@ StereoGeometryShader makeStereoGeometryShader(const void* data,size_t size,bool 
     source+="o.eye=eye;o.slice=eye;stream.Append(o);} stream.RestartStrip();}}";
     StereoGeometryShader result;result.bytecode=compile(source,"gs_5_0");
     auto generated=reflect(result.bytecode.data(),result.bytecode.size());generated->GetDesc(&desc);
+    D3D11_SHADER_DESC originalDesc{};reflection->GetDesc(&originalDesc);
+    for(unsigned i=0;i<originalDesc.OutputParameters;++i) {
+        D3D11_SIGNATURE_PARAMETER_DESC original{};reflection->GetOutputParameterDesc(i,&original);
+        for(bool output:{false,true}) {
+            bool matched=false;
+            for(unsigned j=0;j<(output?desc.OutputParameters:desc.InputParameters);++j) {
+                D3D11_SIGNATURE_PARAMETER_DESC linked{};
+                if(output)generated->GetOutputParameterDesc(j,&linked);else generated->GetInputParameterDesc(j,&linked);
+                if(original.SemanticIndex==linked.SemanticIndex && _stricmp(original.SemanticName,linked.SemanticName)==0) {
+                    matched=original.Register==linked.Register && original.Mask==linked.Mask;
+                    if(!matched)throw std::runtime_error(std::string("Stereo geometry signature repacked ")+(output?"output ":"input ")+original.SemanticName+std::to_string(original.SemanticIndex)+" original="+std::to_string(original.Register)+":"+std::to_string(original.Mask)+" generated="+std::to_string(linked.Register)+":"+std::to_string(linked.Mask));
+                    break;
+                }
+            }
+            if(!matched)throw std::runtime_error("Stereo geometry signature lost an original semantic");
+        }
+    }
     for(unsigned i=0;i<desc.OutputParameters;++i) {
         D3D11_SIGNATURE_PARAMETER_DESC p{};generated->GetOutputParameterDesc(i,&p);
         if(strcmp(p.SemanticName,"OKVR_EYE")==0) {

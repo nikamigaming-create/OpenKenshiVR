@@ -28,13 +28,14 @@ struct Gpu {
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> context;
     ComPtr<ID3D11InfoQueue> messages;
-    ComPtr<ID3D11Texture2D> target,readback,depth;
+    ComPtr<ID3D11Texture2D> target,readback,depth,depthReadback;
     ComPtr<ID3D11RenderTargetView> rtv;
     ComPtr<ID3D11DepthStencilView> dsv;
     ComPtr<ID3D11Buffer> stereo,mask;
     ComPtr<ID3D11SamplerState> sampler;
     ComPtr<ID3D11RasterizerState> raster;
     std::vector<ComPtr<ID3D11ShaderResourceView>> views;
+    okvr::StereoPixelConstants pixelConstants{};
     Gpu() {
         D3D_FEATURE_LEVEL requested=D3D_FEATURE_LEVEL_11_0,actual{};
         char warp[8]{};GetEnvironmentVariableA("OKVR_TEST_WARP",warp,sizeof(warp));
@@ -53,9 +54,11 @@ struct Gpu {
         td.Usage=D3D11_USAGE_DEFAULT;td.CPUAccessFlags=0;td.Format=DXGI_FORMAT_D32_FLOAT;td.BindFlags=D3D11_BIND_DEPTH_STENCIL;
         check(device->CreateTexture2D(&td,nullptr,&depth),"Independent eye depth");
         check(device->CreateDepthStencilView(depth.Get(),nullptr,&dsv),"Array DSV");
+        td.Usage=D3D11_USAGE_STAGING;td.BindFlags=0;td.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+        check(device->CreateTexture2D(&td,nullptr,&depthReadback),"Eye depth readback");
         D3D11_BUFFER_DESC bd{};bd.ByteWidth=128;bd.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
         check(device->CreateBuffer(&bd,nullptr,&stereo),"Stereo CB");
-        bd.ByteWidth=16;
+        bd.ByteWidth=sizeof(okvr::StereoPixelConstants);
         check(device->CreateBuffer(&bd,nullptr,&mask),"Layer-mask CB");
         D3D11_SAMPLER_DESC sd{};sd.Filter=D3D11_FILTER_MIN_MAG_MIP_POINT;sd.AddressU=sd.AddressV=sd.AddressW=D3D11_TEXTURE_ADDRESS_CLAMP;sd.MaxLOD=D3D11_FLOAT32_MAX;
         check(device->CreateSamplerState(&sd,&sampler),"Sampler");
@@ -84,10 +87,13 @@ struct Gpu {
         check(device->CreateShaderResourceView(texture.Get(),&sd,&srv),"Source array SRV");
         views.push_back(srv);return views.back().Get();
     }
-    void shaders(const char* vsSource,const char* psSource,bool screenSpace) {
+    void shaders(const char* vsSource,const char* psSource,bool screenSpace,bool nearGeometry=false,bool radialGeometry=false) {
         auto originalVS=compile(vsSource,"vs_4_0"),originalPS=compile(psSource,"ps_4_0");
         auto geometry=okvr::makeStereoGeometryShader(originalVS->GetBufferPointer(),originalVS->GetBufferSize(),screenSpace);
-        auto pixel=okvr::makeStereoPixelShader(originalPS->GetBufferPointer(),originalPS->GetBufferSize(),geometry.eye);
+        okvr::StereoPixelShader pixel;
+        try {pixel=okvr::makeStereoPixelShader(originalPS->GetBufferPointer(),originalPS->GetBufferSize(),geometry.eye,nearGeometry,radialGeometry);}
+        catch(...) {ComPtr<ID3DBlob> assembly;D3DDisassemble(originalPS->GetBufferPointer(),originalPS->GetBufferSize(),0,nullptr,&assembly);
+            if(radialGeometry && assembly)std::cerr<<static_cast<const char*>(assembly->GetBufferPointer());throw;}
         ComPtr<ID3D11VertexShader> vs;ComPtr<ID3D11GeometryShader> gs;ComPtr<ID3D11PixelShader> ps;
         check(device->CreateVertexShader(originalVS->GetBufferPointer(),originalVS->GetBufferSize(),nullptr,&vs),"Original VS creation");
         check(device->CreateGeometryShader(geometry.bytecode.data(),geometry.bytecode.size(),nullptr,&gs),"Stereo GS creation");
@@ -104,10 +110,11 @@ struct Gpu {
         if(clearTarget) {const float clear[]{0,0,0,0};context->ClearRenderTargetView(rtv.Get(),clear);context->ClearDepthStencilView(dsv.Get(),D3D11_CLEAR_DEPTH,1,0);}
         float matrices[32]{};for(unsigned eye=0;eye<2;++eye) {for(unsigned i=0;i<4;++i) matrices[eye*16+i*4+i]=1;matrices[eye*16+3]=eye?eyeShift:-eyeShift;matrices[eye*16+11]=eye?-eyeDepthShift:eyeDepthShift;}
         context->UpdateSubresource(stereo.Get(),0,nullptr,matrices,0,0);
-        const uint32_t bits[]{stereoSlots,0,0,0};context->UpdateSubresource(mask.Get(),0,nullptr,bits,0,0);
+        pixelConstants.layerMask[0]=stereoSlots;context->UpdateSubresource(mask.Get(),0,nullptr,&pixelConstants,0,0);
         context->Draw(3,0);
         // Readback exists only in this verification executable.
         context->CopyResource(readback.Get(),target.Get());
+        context->CopyResource(depthReadback.Get(),depth.Get());
     }
     uint32_t pixel(unsigned eye,unsigned x,unsigned y) {
         D3D11_MAPPED_SUBRESOURCE mapped{};
@@ -115,13 +122,21 @@ struct Gpu {
         uint32_t value=*reinterpret_cast<uint32_t*>(static_cast<uint8_t*>(mapped.pData)+y*mapped.RowPitch+x*4);
         context->Unmap(readback.Get(),eye);return value;
     }
+    float pixelDepth(unsigned eye,unsigned x,unsigned y) {
+        D3D11_MAPPED_SUBRESOURCE mapped{};
+        check(context->Map(depthReadback.Get(),eye,D3D11_MAP_READ,0,&mapped),"Eye depth map");
+        float value=*reinterpret_cast<float*>(static_cast<uint8_t*>(mapped.pData)+y*mapped.RowPitch+x*4);
+        context->Unmap(depthReadback.Get(),eye);return value;
+    }
     void expect(unsigned eye,unsigned x,unsigned y,uint32_t wanted,const char* reason) {
         uint32_t actual=pixel(eye,x,y);
         if(actual!=wanted) {std::cerr<<reason<<" eye="<<eye<<" actual=0x"<<std::hex<<actual<<" expected=0x"<<wanted<<std::dec<<'\n';throw std::runtime_error(reason);}
     }
     void expectNear(unsigned eye,unsigned x,unsigned y,uint32_t wanted,const char* reason) {
         uint32_t actual=pixel(eye,x,y);
-        for(unsigned shift=0;shift<32;shift+=8) require(std::abs(int((actual>>shift)&255)-int((wanted>>shift)&255))<=1,reason);
+        for(unsigned shift=0;shift<32;shift+=8) if(std::abs(int((actual>>shift)&255)-int((wanted>>shift)&255))>1) {
+            std::cerr<<reason<<" eye="<<eye<<" x="<<x<<" y="<<y<<" actual=0x"<<std::hex<<actual<<" expected=0x"<<wanted<<std::dec<<'\n';throw std::runtime_error(reason);
+        }
     }
     void validate() {
         if(!messages) {std::cout<<"D3D11 debug layer unavailable; pixel checks still ran\n";return;}
@@ -173,6 +188,81 @@ const char* frontFacePixel=R"(Texture2D source:register(t0);float4 main(float4 p
 int main() {
     try {
         Gpu gpu;
+        const char* nearLight=R"(cbuffer DepthFixture:register(b0){float4 depths;}
+            float4 main(float4 p:SV_POSITION,float2 uv:TEXCOORD):SV_TARGET {
+            float depth=uv.x<.333?depths.x:uv.x<.666?depths.y:depths.z;
+            clip(depth-.00001);return float4(1,1,1,1);})";
+        D3D11_BUFFER_DESC depthDesc{};depthDesc.ByteWidth=16;depthDesc.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
+        const float depthValues[]{0,.000004f,.00002f,0};D3D11_SUBRESOURCE_DATA depthData{};depthData.pSysMem=depthValues;
+        ComPtr<ID3D11Buffer> depthFixture;check(gpu.device->CreateBuffer(&depthDesc,&depthData,&depthFixture),"Near depth fixture");
+        auto depthBuffer=depthFixture.Get();gpu.context->PSSetConstantBuffers(0,1,&depthBuffer);
+        gpu.shaders(fullTriangle,nearLight,true);gpu.draw(0);
+        gpu.expect(0,16,16,0,"Native threshold reproduces discarded near geometry");
+        gpu.shaders(fullTriangle,nearLight,true,true);gpu.draw(0);
+        for(unsigned eye=0;eye<2;++eye) {
+            gpu.expect(eye,4,16,0,"Cleared depth must remain background");
+            gpu.expect(eye,16,16,0xffffffff,"Near geometry must replace previous lighting");
+            gpu.expect(eye,28,16,0xffffffff,"Distant geometry lighting must remain intact");
+        }
+        bool unknownDepth=false;
+        try {gpu.shaders(fullTriangle,flat,true,true);}catch(const std::runtime_error&){unknownDepth=true;}
+        require(unknownDepth,"Unrecognized lighting shader must reject the depth adapter");
+        const char* radialTriangle=R"(
+            struct Out {float4 position:SV_POSITION;float2 uv:TEXCOORD0;float3 ray:TEXCOORD1;};
+            Out main(uint id:SV_VertexID) {Out o;o.uv=float2((id<<1)&2,id&2);
+                o.position=float4(o.uv*float2(2,-2)+float2(-1,1),.5,1);
+                o.ray=float3(o.position.xy*.1,-1);return o;})";
+        const char* radialLight=R"(
+            Texture2D gBuf2:register(t2);SamplerState nearest:register(s2);
+            cbuffer Camera:register(b0){float4x4 inverseView;float farClip;float3 unused;float4x4 proj;}
+            float4 main(float4 pixel:SV_POSITION,float2 uv:TEXCOORD0,float3 ray:TEXCOORD1,out float outputDepth:SV_DEPTH):SV_TARGET {
+                float depth=gBuf2.Sample(nearest,uv).x;clip(depth-.00001);
+                float distance=depth*farClip;
+                float4 viewPosition=float4(normalize(ray)*distance,1);
+                float3 world=mul(viewPosition,inverseView).xyz;
+                float4 clipPoint=mul(proj,viewPosition);outputDepth=clipPoint.z/clipPoint.w;
+                return float4(world*.2+.5,1);
+            })";
+        float nativeCamera[36]{};for(unsigned i=0;i<4;++i)nativeCamera[i*4+i]=1;nativeCamera[16]=10;
+        const auto nativeProjection=okvr::projection({-.1f,.1f,.1f,-.1f},.15f,100,true);
+        for(unsigned i=0;i<4;++i)for(unsigned j=0;j<4;++j)nativeCamera[20+i*4+j]=nativeProjection.m[j][i];
+        D3D11_BUFFER_DESC cameraDesc{};cameraDesc.ByteWidth=sizeof(nativeCamera);cameraDesc.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
+        D3D11_SUBRESOURCE_DATA cameraData{};cameraData.pSysMem=nativeCamera;
+        ComPtr<ID3D11Buffer> cameraBuffer;check(gpu.device->CreateBuffer(&cameraDesc,&cameraData,&cameraBuffer),"Native lighting fixture");
+        auto nativeBuffer=cameraBuffer.Get();gpu.context->PSSetConstantBuffers(0,1,&nativeBuffer);
+        auto radialTexture=gpu.texture({{0xff333333,0xff333333}});gpu.context->PSSetShaderResources(2,1,&radialTexture);
+        auto radialSampler=gpu.sampler.Get();gpu.context->PSSetSamplers(2,1,&radialSampler);
+        const okvr::Fov eyeFov[2]={{-.95f,.65f,.75f,-.85f},{-.65f,.95f,.75f,-.85f}};
+        okvr::Pose eyePose[2];
+        for(unsigned eye=0;eye<2;++eye) {
+            eyePose[eye]={{eye?.032f:-.032f,0,0},okvr::yaw(eye?.08f:-.08f)};
+            const auto p=okvr::projection(eyeFov[eye],.03f,100,true),v=okvr::view(eyePose[eye]);
+            gpu.pixelConstants.geometry.clipToCenter[eye]=okvr::multiply(okvr::inverse(v),okvr::inverse(p));
+            gpu.pixelConstants.geometry.centerToClip[eye]=okvr::multiply(p,v);
+            gpu.pixelConstants.geometry.eyeOrigin[eye][0]=eyePose[eye].position.x;
+            gpu.pixelConstants.geometry.eyeOrigin[eye][3]=1;
+        }
+        gpu.shaders(radialTriangle,radialLight,true);gpu.draw(0);
+        const uint32_t wrongRay=gpu.pixel(0,4,10);
+        gpu.shaders(radialTriangle,radialLight,true,false,true);gpu.draw(0);
+        require(gpu.pixel(0,4,10)!=wrongRay,"Narrow native rays must reproduce the lighting error");
+        for(unsigned eye=0;eye<2;++eye)for(const auto xy:{std::array<unsigned,2>{4,10},{24,20},{16,16}}) {
+            const float u=(xy[0]+.5f)/width,v=1-(xy[1]+.5f)/width;
+            auto direction=okvr::rotate(eyePose[eye].orientation,
+                {std::tan(eyeFov[eye].left)*(1-u)+std::tan(eyeFov[eye].right)*u,
+                 std::tan(eyeFov[eye].down)*(1-v)+std::tan(eyeFov[eye].up)*v,-1});
+            auto dot=[](okvr::Vec3 a,okvr::Vec3 b){return a.x*b.x+a.y*b.y+a.z*b.z;};
+            direction=direction*(1/std::sqrt(dot(direction,direction)));
+            const auto origin=eyePose[eye].position;const float b=dot(origin,direction);
+            const auto point=origin+direction*(-b+std::sqrt(b*b+4-dot(origin,origin)));
+            uint32_t expected=0xff000000;const float components[]={point.x,point.y,point.z};
+            for(unsigned i=0;i<3;++i)expected|=uint32_t(std::lround((components[i]*.2f+.5f)*255))<<(i*8);
+            gpu.expectNear(eye,xy[0],xy[1],expected,"Eye rays must meet the center-distance sphere at the correct world position");
+            const auto& p=gpu.pixelConstants.geometry.centerToClip[eye];
+            const float z=p.m[2][0]*point.x+p.m[2][1]*point.y+p.m[2][2]*point.z+p.m[2][3];
+            const float w=p.m[3][0]*point.x+p.m[3][1]*point.y+p.m[3][2]*point.z+p.m[3][3];
+            require(std::abs(gpu.pixelDepth(eye,xy[0],xy[1])-z/w)<.000005f,"Lighting writes depth from the actual eye projection");
+        }
         ID3D11ShaderResourceView* textures[]{gpu.texture({{0xff0000ff,0xff000000},{0xff00ff00,0xff000000}}),gpu.texture({{0xff000000,0xff400000}})};
         gpu.context->PSSetShaderResources(0,2,textures);
         gpu.shaders(fullTriangle,sampleAndLoad,true);gpu.draw(1);

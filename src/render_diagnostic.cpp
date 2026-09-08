@@ -83,7 +83,7 @@ void RenderDiagnostic::begin(uint64_t frame,const void* transforms,size_t size) 
     _wfopen_s(&p.trace,(p.directory+L"\\draws.csv").c_str(),L"wb");
     if(!p.trace)return;
     p.draw=0;p.group=0;p.bytes=0;p.captured.clear();
-    fputs("draw,pass,group,vertex,pixel\n",p.trace);p.write(p.directory+L"\\clip-delta.bin",transforms,size);
+    fputs("draw,pass,group,vertex,pixel,depth_clip,depth_test,depth_write,depth_func\n",p.trace);p.write(p.directory+L"\\clip-delta.bin",transforms,size);
 }
 void RenderDiagnostic::labels(const char* vertex,const char* pixel) {
     auto& p=*impl_;if(vertex&&*vertex)p.vertex=vertex;if(pixel&&*pixel)p.pixel=pixel;
@@ -92,11 +92,17 @@ void RenderDiagnostic::before(ID3D11DeviceContext* context,unsigned pass,ID3D11V
     auto& p=*impl_;p.capture=false;if(!p.trace)return;
     ++p.draw;if(p.draw>8192)return;
     const auto key=p.vertex+"|"+p.pixel;
-    // Screen passes expose the geometry buffers, lighting and postprocessing
-    // without reading back every individual world draw.
-    p.capture=pass==2 && p.captured.size()<24 && p.captured.insert(key).second;
+    // Include the actual sky matrices and coverage, then the screen passes
+    // exposing geometry buffers, lighting and postprocessing. Individual
+    // scene objects are deliberately excluded from the bounded readback.
+    const bool sky=pass==1 && p.vertex.rfind("SkyX",0)==0;
+    p.capture=(pass==2 || sky) && p.captured.size()<24 && p.captured.insert(key).second;
     if(p.capture)++p.group;
-    fprintf(p.trace,"%u,%u,%u,\"%s\",\"%s\"\n",p.draw,pass,p.capture?p.group:0,p.vertex.c_str(),p.pixel.c_str());
+    ComPtr<ID3D11RasterizerState> raster;context->RSGetState(&raster);
+    D3D11_RASTERIZER_DESC rs{};rs.DepthClipEnable=TRUE;if(raster)raster->GetDesc(&rs);
+    ComPtr<ID3D11DepthStencilState> depth;context->OMGetDepthStencilState(&depth,nullptr);
+    D3D11_DEPTH_STENCIL_DESC ds{};ds.DepthEnable=TRUE;ds.DepthWriteMask=D3D11_DEPTH_WRITE_MASK_ALL;ds.DepthFunc=D3D11_COMPARISON_LESS;if(depth)depth->GetDesc(&ds);
+    fprintf(p.trace,"%u,%u,%u,\"%s\",\"%s\",%u,%u,%u,%u\n",p.draw,pass,p.capture?p.group:0,p.vertex.c_str(),p.pixel.c_str(),unsigned(rs.DepthClipEnable),unsigned(ds.DepthEnable),unsigned(ds.DepthWriteMask),unsigned(ds.DepthFunc));
     if(!p.capture)return;
     p.shader(vertex,L"vs");p.shader(pixel,L"ps");p.constants(context,true);p.constants(context,false);
     ID3D11ShaderResourceView* views[8]{};context->PSGetShaderResources(0,8,views);

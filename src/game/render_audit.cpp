@@ -13,10 +13,13 @@
 #include <ogre/OgreSceneManager.h>
 #include <ogre/OgreRenderTarget.h>
 #include <ogre/OgreViewport.h>
+#include <ogre/OgreSubEntity.h>
+#include <ogre/OgreRenderOperation.h>
 #include <ogre/Compositor/Pass/PassScene/OgreCompositorPassScene.h>
 #include <ogre/Compositor/Pass/PassQuad/OgreCompositorPassQuad.h>
 #include <core/Functions.h>
 #include "render_audit.hpp"
+#include "rig_visibility.hpp"
 namespace okvr_game {
 namespace {
 typedef void (*SceneExecute)(Ogre::CompositorPassScene*,const Ogre::Camera*);
@@ -26,6 +29,7 @@ typedef void (*BindProgram)(Ogre::RenderSystem*,Ogre::GpuProgram*);
 typedef bool (*IdentityProjection)(const Ogre::Renderable*);
 SceneExecute sceneOriginal=0;QuadExecute quadOriginal=0;RenderObject objectOriginal=0;BindProgram bindOriginal=0;
 IdentityProjection identityProjection=0;
+void (*operationOriginal)(Ogre::SubEntity*,Ogre::RenderOperation&)=0;
 bool initialized=false,wasLoaded=false;
 volatile LONG active=0;
 volatile LONG rendering=0;
@@ -37,6 +41,7 @@ DWORD renderThread=0;
 FILE* file=0;
 Ogre::Camera* mainCamera=0;
 Ogre::RenderTarget* currentTarget=0;
+Ogre::Camera* currentCamera=0;
 bool observing() {return InterlockedCompareExchange(&active,0,0)!=0 && GetCurrentThreadId()==auditThread;}
 bool inFrame() {return InterlockedCompareExchange(&rendering,0,0)!=0 && GetCurrentThreadId()==renderThread;}
 void notify(unsigned event,unsigned kind,Ogre::RenderTarget* target,Ogre::Camera* camera,const Ogre::Pass* pass,bool identityView=false) {
@@ -63,13 +68,14 @@ void record(const char* kind,Ogre::RenderTarget* target,Ogre::Camera* camera,con
 void scene(Ogre::CompositorPassScene* pass,const Ogre::Camera* lodCamera) {
     if(!inFrame()) {sceneOriginal(pass,lodCamera);return;}
     Ogre::RenderTarget* saved=currentTarget;
+    Ogre::Camera* savedCamera=currentCamera;currentCamera=pass->getCamera();
     currentTarget=pass->getViewport()?pass->getViewport()->getTarget():0;
     ++scope;record("scene_begin",currentTarget,pass->getCamera(),0,0);
     const unsigned kind=pass->getCamera()==mainCamera?OKVR_RENDER_WORLD:OKVR_RENDER_SHARED;
     notify(OKVR_RENDER_ENTER,kind,currentTarget,pass->getCamera(),0);
-    try {sceneOriginal(pass,lodCamera);} catch(...) {notify(OKVR_RENDER_LEAVE,kind,currentTarget,pass->getCamera(),0);--scope;currentTarget=saved;throw;}
+    try {sceneOriginal(pass,lodCamera);} catch(...) {notify(OKVR_RENDER_LEAVE,kind,currentTarget,pass->getCamera(),0);--scope;currentTarget=saved;currentCamera=savedCamera;throw;}
     notify(OKVR_RENDER_LEAVE,kind,currentTarget,pass->getCamera(),0);
-    record("scene_end",currentTarget,pass->getCamera(),0,0);--scope;currentTarget=saved;
+    record("scene_end",currentTarget,pass->getCamera(),0,0);--scope;currentTarget=saved;currentCamera=savedCamera;
 }
 void quad(Ogre::CompositorPassQuad* pass,const Ogre::Camera* lodCamera) {
     if(!inFrame()) {quadOriginal(pass,lodCamera);return;}
@@ -83,11 +89,21 @@ void quad(Ogre::CompositorPassQuad* pass,const Ogre::Camera* lodCamera) {
 }
 void object(Ogre::SceneManager* manager,Ogre::Renderable* renderable,const Ogre::Pass* pass,bool lightScissoring,bool lightIteration) {
     if(!inFrame()) {objectOriginal(manager,renderable,pass,lightScissoring,lightIteration);return;}
+    struct VisibilityScope {
+        unsigned token;
+        VisibilityScope(Ogre::Renderable* r,const Ogre::Pass* p,bool eye):token(beginRigVisibility(r,p,eye)){}
+        ~VisibilityScope(){endRigVisibility(token);}
+    } visibility(renderable,pass,currentCamera==mainCamera);
+    if(visibility.token==1)return;
     // The detour's booleans control lighting; neither describes the projection.
     // Query the renderable so full-screen deferred lights keep clip coordinates.
     record("object",currentTarget,0,pass,0);notify(OKVR_RENDER_ENTER,OKVR_RENDER_OBJECT,currentTarget,0,pass,renderable && identityProjection(renderable));
     try {objectOriginal(manager,renderable,pass,lightScissoring,lightIteration);} catch(...) {notify(OKVR_RENDER_LEAVE,OKVR_RENDER_OBJECT,currentTarget,0,0);throw;}
     notify(OKVR_RENDER_LEAVE,OKVR_RENDER_OBJECT,currentTarget,0,0);
+}
+void operation(Ogre::SubEntity* entity,Ogre::RenderOperation& value) {
+    operationOriginal(entity,value);
+    if(inFrame())filterRigOperation(entity,value);
 }
 void bind(Ogre::RenderSystem* renderer,Ogre::GpuProgram* program) {
     record("program",currentTarget,0,0,program);bindOriginal(renderer,program);
@@ -114,12 +130,13 @@ bool initializeRenderAudit(void (*scopeCallback)(const OkvrRenderScope*)) {
     if(!sceneOriginal && !hook(ogre,"?execute@CompositorPassScene@Ogre@@UEAAXPEBVCamera@2@@Z",scene,&sceneOriginal)) return false;
     if(!quadOriginal && !hook(ogre,"?execute@CompositorPassQuad@Ogre@@UEAAXPEBVCamera@2@@Z",quad,&quadOriginal)) return false;
     if(!objectOriginal && !hook(ogre,"?renderSingleObject@SceneManager@Ogre@@IEAAXPEAVRenderable@2@PEBVPass@2@_N2@Z",object,&objectOriginal)) return false;
+    if(!operationOriginal && !hook(ogre,"?getRenderOperation@SubEntity@Ogre@@UEAAXAEAVRenderOperation@2@@Z",operation,&operationOriginal)) return false;
     if(!bindOriginal && !hook(ogre,"?bindGpuProgram@RenderSystem@Ogre@@UEAAXPEAVGpuProgram@2@@Z",bind,&bindOriginal)) return false;
     initialized=true;return true;
 }
 void beginRenderAudit(uint64_t frame,bool loaded,Ogre::Camera* camera) {
     endRenderAudit();if(!initialized) return;
-    frameId=frame;renderThread=GetCurrentThreadId();mainCamera=camera;scope=0;currentTarget=0;InterlockedExchange(&rendering,1);
+    frameId=frame;renderThread=GetCurrentThreadId();mainCamera=camera;scope=0;currentTarget=0;currentCamera=0;InterlockedExchange(&rendering,1);
     if(loaded && !wasLoaded) loadedFrames=0;
     wasLoaded=loaded;
     bool capture=frame<=2 || (loaded && loadedFrames<3);

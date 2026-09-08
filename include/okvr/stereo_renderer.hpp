@@ -6,6 +6,7 @@
 #include "math.hpp"
 #include "ui_interaction.hpp"
 #include "ui_renderer.hpp"
+#include "shader_stereo.hpp"
 namespace okvr {
 enum class StereoPass { Shared, World, Screen, Ui };
 struct StereoRenderStats {
@@ -25,7 +26,7 @@ public:
     ~StereoRenderer();
     StereoRenderer(const StereoRenderer&)=delete;
     StereoRenderer& operator=(const StereoRenderer&)=delete;
-    void beginFrame(const Mat4 (&clipDelta)[2]);
+    void beginFrame(const Mat4 (&clipDelta)[2],const StereoLightingGeometry* geometry=nullptr);
     void passLabels(const char* vertex,const char* pixel);
     // invoke must make exactly the original draw call, without intercepting it
     // again. For Shared it is forwarded unchanged and writes invalidate stereo.

@@ -232,19 +232,26 @@ void beginRenderer() {
     auto& s=*state;s.gpuFrame=false;if(!s.xrFrame || !s.stereo || !s.gameState.ready) return;
     if(!s.referenceValid) {s.referenceHead=s.xr.head();s.referenceValid=true;}
     Mat4 centerView{},centerProjection{};std::memcpy(&centerView,s.gameState.centerView,sizeof(centerView));std::memcpy(&centerProjection,s.gameState.centerProjection,sizeof(centerProjection));
-    const auto centerVP=multiply(centerProjection,centerView);
     auto origin=multiply(inverse(centerView),view(s.referenceHead));
     if(s.gameState.trackingOriginValid) {
         const auto& p=s.gameState.trackingOrigin;
         origin=inverse(view({{p.position[0],p.position[1],p.position[2]},{p.orientation[0],p.orientation[1],p.orientation[2],p.orientation[3]}}));
         Mat4 scale{};for(unsigned i=0;i<3;++i) scale.m[i][i]=s.gameState.worldScale;scale.m[3][3]=1;origin=multiply(origin,scale);
     }
-    const auto inverseOrigin=inverse(origin),inverseVP=inverse(centerVP);
+    const auto inverseOrigin=inverse(origin);
+    StereoLightingGeometry lighting{};
     Mat4 delta[2];for(unsigned i=0;i<2;++i) {
-        const auto eyeVP=multiply(projection(s.xr.eye(i).fov,.03f,s.frameFar,true),multiply(view(s.xr.eye(i).pose),inverseOrigin));
-        delta[i]=multiply(eyeVP,inverseVP);
+        const auto eyeProjection=projection(s.xr.eye(i).fov,.03f,s.frameFar,true);
+        delta[i]=stereoClipDelta(centerView,centerProjection,inverseOrigin,s.xr.eye(i).pose,
+                                eyeProjection);
+        const auto centerToEye=multiply(view(s.xr.eye(i).pose),multiply(inverseOrigin,inverse(centerView)));
+        const auto eyeToCenter=inverse(centerToEye);
+        lighting.clipToCenter[i]=multiply(eyeToCenter,inverse(eyeProjection));
+        lighting.centerToClip[i]=multiply(eyeProjection,centerToEye);
+        for(unsigned row=0;row<3;++row)lighting.eyeOrigin[i][row]=eyeToCenter.m[row][3];
+        lighting.eyeOrigin[i][3]=1;
     }
-    s.stereo->beginFrame(delta);s.scopes.clear();beginStereoHooks();s.gpuFrame=true;
+    s.stereo->beginFrame(delta,&lighting);s.scopes.clear();beginStereoHooks();s.gpuFrame=true;
 }
 void finishRenderer() {
     auto& s=*state;endStereoHooks();

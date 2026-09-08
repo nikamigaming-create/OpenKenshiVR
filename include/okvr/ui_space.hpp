@@ -14,6 +14,8 @@ inline Pose relativePose(Pose origin,Pose world,float scale=1) {
 // locomotion, snap turns and head motion do not move an unattended window.
 class UiSpace {
 public:
+    static constexpr unsigned wristHand=0;
+    static constexpr unsigned wristPointerHand=1-wristHand;
     struct Panel {UiSurface surface;Pose world;bool wrist{},adornment{},dragImage{};uint64_t owner{};};
     std::map<uint64_t,Panel> panels;
     UiPointerResult pointer;
@@ -59,8 +61,8 @@ public:
                 // mount is a calibration value, not an inferred skeleton bone.
                 // The long HUD axis runs from elbow toward wrist, rather than
                 // sideways across both hands. Its near edge starts at the wrist.
-                s.pose=compose(uiPose(input.hands[0].grip),{{0,.045f,.17f},{-.5f,.5f,.5f,.5f}});
-                s.visible=input.hands[0].tracked!=0;
+                s.pose=compose(uiPose(input.hands[wristHand].grip),{{0,.045f,.17f},{-.5f,.5f,.5f,.5f}});
+                s.visible=input.hands[wristHand].tracked!=0;
             } else {s.pose=relativePose(origin_,p.world,scale_);s.visible=true;}
         }
         for(auto i=panels.begin();i!=panels.end();)if(!live.count(i->first)){if(grabbed_==i->first)grabbed_=0;i=panels.erase(i);}else ++i;
@@ -84,7 +86,7 @@ public:
         uint64_t hits[2]{};bool hit[2]{};float distances[2]{11,11};
         for(unsigned hand=0;hand<2;++hand)if(enabled && input.hands[hand].aimTracked)for(const auto& pair:panels) {
             if(pair.second.adornment)continue;
-            if(pair.second.wrist && hand!=1)continue;
+            if(pair.second.wrist && hand!=wristPointerHand)continue;
             const float d=uiHit(pair.second.surface,uiPose(input.hands[hand].aim));
             if(d>=0 && d<distances[hand]){distances[hand]=d;hits[hand]=pair.first;hit[hand]=true;}
         }
@@ -108,7 +110,7 @@ public:
         UiSurface none;none.visible=false;
         auto found=panels.find(target);
         const auto& surface=found!=panels.end()?found->second.surface:none;
-        const bool allowed=found==panels.end() || !found->second.wrist || pointerHand==0;
+        const bool allowed=found==panels.end() || !found->second.wrist || pointerHand==wristPointerHand;
         pointer=router_.update(surface,{uiPose(hand.aim),enabled && !grabbed_ && oldHand==pointerHand && allowed,input.focused!=0,hand.aimTracked!=0,buttons,hand.stickY,seconds});
         input.uiTargetId=target;
         // Visibility only requests native pixels. Merely wearing the HUD or

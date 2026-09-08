@@ -7,6 +7,7 @@
 #include <float.h>
 #include <cmath>
 #include <map>
+#include <set>
 #include <vector>
 #include <string>
 #include <cstdio>
@@ -20,6 +21,7 @@
 #include <ogre/OgreCamera.h>
 #include <ogre/OgreEntity.h>
 #include <ogre/OgreSubEntity.h>
+#include <ogre/OgrePass.h>
 #include <ogre/OgreSceneManager.h>
 #include <ogre/OgreSceneNode.h>
 #include <ogre/OgreOldSkeletonInstance.h>
@@ -27,6 +29,7 @@
 #include <ogre/OgreMesh.h>
 #include <core/Functions.h>
 #include "rig.hpp"
+#include "rig_visibility.hpp"
 #include "rig_math.hpp"
 #include "identity.hpp"
 namespace okvr_game {
@@ -103,6 +106,7 @@ struct CameraState {
 } savedCamera;
 std::vector<BoneState> savedBones;
 std::vector<EntityState> savedEntities;
+uint64_t rigFrame=0;
 Ogre::OldSkeletonInstance* skeleton=0;
 Ogre::SceneNode* heldNode=0;
 hand heldItem;
@@ -166,18 +170,20 @@ void save(Ogre::OldBone* b) {
 void setDerivedOrientation(Ogre::OldBone* b,const Ogre::Quaternion& q) {
     Ogre::OldNode* parent=b->getParent();b->setOrientation(parent?parent->_getDerivedOrientation().Inverse()*q:q);skeleton->_updateTransforms();
 }
-void shrinkHeadSubtree(Ogre::OldBone* head) {
-    // This engine's bone scales do not inherit from their parent. Shrinking
-    // Head alone leaves a full-sized jaw at the camera. Preserve and shrink
-    // every descendant. Restore the exact original values when rendering ends.
+std::vector<unsigned short> limbBones() {
+    std::vector<unsigned short> result;
+    const char* roots[]={"Bip01 L UpperArm","Bip01 R UpperArm","Bip01 L Thigh","Bip01 R Thigh"};
     const unsigned count=skeleton->getNumBones();
     for(unsigned i=0;i<count;++i) {
         Ogre::OldBone* candidate=skeleton->getBone(static_cast<unsigned short>(i));
         Ogre::OldNode* ancestor=candidate;
-        for(unsigned depth=0;ancestor && ancestor!=head && depth<count;++depth)ancestor=ancestor->getParent();
-        if(ancestor==head){save(candidate);candidate->setScale(candidate->getScale()*.001f);}
+        for(unsigned depth=0;ancestor && depth<count;++depth,ancestor=ancestor->getParent()) {
+            bool limb=false;
+            for(unsigned j=0;j<4;++j)if(ancestor->getName()==roots[j])limb=true;
+            if(limb){result.push_back(candidate->getHandle());break;}
+        }
     }
-    skeleton->_updateTransforms();
+    return result;
 }
 bool arm(unsigned side,const Ogre::Vector3& target,const Ogre::Quaternion& wristOrientation,Ogre::Vector3& reachableWrist) {
     Ogre::OldBone* upper=bone(side?"Bip01 R UpperArm":"Bip01 L UpperArm");
@@ -198,6 +204,8 @@ void preserveAnimation(Ogre::Entity* body) {
     if(sharing) for(Ogre::Entity::EntitySet::const_iterator i=sharing->begin();i!=sharing->end();++i) {
         EntityState s={*i,entitySkip(*i)};savedEntities.push_back(s);setEntitySkip(*i,true);
     } else {EntityState s={body,entitySkip(body)};savedEntities.push_back(s);setEntitySkip(body,true);}
+    const std::vector<unsigned short> limbs=limbBones();
+    for(size_t i=0;i<savedEntities.size();++i)addRigVisibility(savedEntities[i].entity,limbs);
 }
 void publishBones() {
     if(!skeleton || savedEntities.empty())return;
@@ -220,7 +228,7 @@ bool initializeRig(void (*logger)(const char*)) {
     note=logger;
     char stock[8]={};GetEnvironmentVariableA("OKVR_RIG_STOCK",stock,sizeof(stock));stockRig=stock[0]=='1';diagnosticMode=stockRig?"stock":"tracked";
     if(GetEnvironmentVariableW(L"OKVR_RIG_DIAGNOSTIC_FILE",diagnosticPath,MAX_PATH)>=MAX_PATH)diagnosticPath[0]=0;
-    if(!initializeEntityInterface()){if(note)note("Unsupported OGRE Entity interface; native rig disabled");return false;}
+    if(!initializeEntityInterface() || !initializeRigVisibility(logger)){if(note)note("Unsupported OGRE Entity interface; native rig disabled");return false;}
     if(!itemCreatedOriginal && KenshiLib::AddHook(KenshiLib::GetRealAddress(&Item::_NV_createItemEntityCallback_Equipping),itemCreated,&itemCreatedOriginal)!=KenshiLib::SUCCESS) return false;
     if(!itemDestroyedOriginal && KenshiLib::AddHook(KenshiLib::GetRealAddress(&Item::_NV_destroyItemEntityCallback_Equipping),itemDestroyed,&itemDestroyedOriginal)!=KenshiLib::SUCCESS) return false;
     if(!bowCreatedOriginal && KenshiLib::AddHook(KenshiLib::GetRealAddress(&Crossbow::_NV_createItemEntityCallback_Equipping),bowCreated,&bowCreatedOriginal)!=KenshiLib::SUCCESS) return false;
@@ -230,7 +238,9 @@ bool initializeRig(void (*logger)(const char*)) {
 }
 void beginRig(const OkvrFrameInput& input,OkvrGameState& output,Character* character,Ogre::Camera* camera) {
     endRig();
+    rigFrame=input.frameId;
     readDiagnosticMode();
+    resetRigVisibilityFrame(!stockRig && !cameraOnly && !paletteOnly && hideHead);
     output.rigMode=stockRig?1:cameraOnly?2:paletteOnly?3:!hideHead?4:0;
     if(!input.renderActive || !input.focused || !character || !camera || output.loading || !finitePose(input.head)) {anchored=false;return;}
     const float units=input.unitsPerMeter;
@@ -251,6 +261,7 @@ void beginRig(const OkvrFrameInput& input,OkvrGameState& output,Character* chara
         char message[400];sprintf_s(message,"Native rig baseline: mode=%s current-head-height=%.4fm cached-eye-height=%.4fm body-scale=%.4f,%.4f,%.4f body-q=%.4f,%.4f,%.4f,%.4f root-q=%.4f,%.4f,%.4f,%.4f",stockRig?"stock":"tracked",(liveHead.y-feet.y)/units,eyeHeight/units,scale.x,scale.y,scale.z,orientation.w,orientation.x,orientation.y,orientation.z,bodyRotation.w,bodyRotation.x,bodyRotation.y,bodyRotation.z);note(message);
     }
     if(!anchored || !sameHandle(anchorCharacter,character->getHandle())) {
+        clearRigVisibility();
         const float candidate=(bodyWorld*head->_getDerivedPosition()).y-feet.y;
         if(!_finite(candidate) || candidate<units*.3f || candidate>units*4.f){skeleton=0;return;}
         const ULONGLONG now=GetTickCount64();
@@ -290,9 +301,8 @@ void beginRig(const OkvrFrameInput& input,OkvrGameState& output,Character* chara
     if(stockRig || cameraOnly)return;
     preserveAnimation(body);
     if(paletteOnly){publishBones();return;}
-    // Collapse the native head subtree inside the near plane for this view;
-    // retain the torso, shoulder, arm and clothing geometry and restore later.
-    if(hideHead)shrinkHeadSubtree(head);
+    // Native head and torso poses remain intact, including every shadow pass.
+    // Eye-only geometry selection removes them without distorting the skin.
     Ogre::OldBone* right=bone("Bip01 R Hand");
     Ogre::OldBone* left=bone("Bip01 L Hand");
     Ogre::Matrix4 originalWrist;
@@ -373,6 +383,7 @@ void beginRig(const OkvrFrameInput& input,OkvrGameState& output,Character* chara
     }
 }
 void endRig() {
+    rigFrame=0;resetRigVisibilityFrame(false);
     if(heldNode) {
         AttachmentGuard guard(false);std::map<ItemKey,Held>::const_iterator i=attachments.find(ItemKey(heldItem));
         if(i!=attachments.end() && i->second.node==heldNode) {heldNode->setPosition(savedHeldPosition);heldNode->setOrientation(savedHeldOrientation);heldNode->setScale(savedHeldScale);}heldNode=0;
@@ -385,5 +396,5 @@ void endRig() {
         c->setCustomViewMatrix(savedCamera.customView,savedCamera.view);c->setCustomProjectionMatrix(savedCamera.customProjection,savedCamera.projection);savedCamera.camera=0;
     }
 }
-void stopRig() {InterlockedExchange(&attachmentsEnabled,0);endRig();anchored=false;turnHeld=false;AttachmentGuard guard(true);attachments.clear();}
+void stopRig() {InterlockedExchange(&attachmentsEnabled,0);endRig();clearRigVisibility();anchored=false;turnHeld=false;AttachmentGuard guard(true);attachments.clear();}
 }

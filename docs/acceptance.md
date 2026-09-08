@@ -4,6 +4,12 @@ The requested deliverable is a functioning native Kenshi VR mod followed by a
 single-eye video exercising its features. A simulator scene is not game acceptance.
 All rows start **unproven** and require the recorded evidence listed below.
 
+The [2026-09-07 development checkpoint](checkpoint-2026-09-07.md) records current
+builds, private evidence and remaining defects. The menu is fixed to the left
+forearm with right-controller interaction. Eye-only body filtering preserves
+the full native shadow draw, but visible shadow acceptance and body cut edges
+remain unresolved.
+
 | Feature | Required in-game evidence | Status |
 | --- | --- | --- |
 | Launch and compatibility | Hash-checked executable, loaded adapter, reversible VR mode | Unproven |
@@ -16,7 +22,7 @@ All rows start **unproven** and require the recorded evidence listed below.
 | Ranged weapons | Every installed personal ranged item uses its actual firing/ammunition/reload rules; test representative crossbows and modded variants | Unproven |
 | Turrets | Valid interaction, aim, ammo/readiness, firing and exit | Unproven |
 | World interactions | Pickup, characters, downed characters, buildings and contextual actions | Unproven |
-| GUI pointer | Readable live game GUI, left/right clicks, dragging outside initial bounds, scroll, focus cancellation and window recovery | Partial: native wrist inventory button, grip movement and moved-window close exercised with simulated controllers; full coverage unproven |
+| GUI pointer | Readable live game GUI, left/right clicks, dragging outside initial bounds, scroll, focus cancellation and window recovery | Partial: right-controller click on left forearm inventory button exercised; earlier grip movement and moved-window close exercised with simulated controllers; full coverage unproven |
 | Blocking menus | Main menu, loading, character creation, inventory, equipment, stats, map, squads, research, crafting/building, trading, loot, dialogue, save/load, settings and exit remain reachable | Unproven |
 | Dialogue | Valid target/range, readable responses, selection, close/reopen, combat suppression while focused | Unproven |
 | Haptics | Valid controller action, bounded pulse on accepted interaction, graceful inactive runtime | Unproven |

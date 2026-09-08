@@ -13,6 +13,11 @@ Native X/Y inventory and stats shortcuts remain available. Dialogue shortcuts
 are consumed by dialogue rather than also opening a menu.
 Outside dialogue, right stick click toggles native pause. B draws or sheathes
 an owned equipped weapon when gameplay owns the input.
+The forearm mount is always left-handed. Its hover and click ownership both
+belong to the right controller; the left controller cannot click its own mount.
+Losing the left-arm pose hides the display and releases any held widget action.
+Native inventory, dialogue and pause shortcuts do not also fire while a pointer
+owns the UI interaction.
 Draw intent survives dropped or stale UI packets; combat and locomotion input
 still cancel immediately through their existing freshness checks. Explicit
 sheathing, equipment removal, changed character, lost controller tracking or

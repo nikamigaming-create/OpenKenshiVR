@@ -118,20 +118,32 @@ cbuffer Sky : register(b0) {row_major float4x4 center;float distance;float3 pad;
 float4 main(uint id:SV_VertexID):SV_POSITION {
     float2 p[3]={float2(-3,-3),float2(-3,5),float2(5,-3)};
     return mul(center,float4(p[id]*distance,-distance,1));})";
-    for(bool oldCap:{true,false}) {
+    for(const auto& sceneOrigin:std::array<okvr::Vec3,3>{{{0,0,0},{0,1534.74731f,0},{-249.136719f,1560.84045f,-122.735107f}}}) for(bool oldCap:{true,false}) {
         auto colour=g.surface(),depth=g.surface(true);
         g.begin();g.clear(colour);g.target(colour);g.shaders(full,red);g.draw(okvr::StereoPass::Screen);
         const float farDistance=oldCap?10000.f:okvr::nativeFarMeters(nativeFar,units,10000.f);
         const auto envelope=okvr::stereoCullingFrustum({},eyePose,fovs,.03f,farDistance);
-        const auto center=okvr::projection(envelope.fov,envelope.nearZ,envelope.farZ,true);
-        okvr::Mat4 delta[2];for(unsigned eye=0;eye<2;++eye)delta[eye]=okvr::multiply(okvr::multiply(okvr::projection(fov,.03f,farDistance,true),okvr::view(eyePose[eye])),okvr::inverse(center));
+        const auto center=okvr::projection(envelope.fov,envelope.nearZ*units,envelope.farZ*units,true);
+        const okvr::Pose tracking{sceneOrigin,okvr::yaw(.7f)},head{{0,1.7f,0},{}};
+        const auto centerView=okvr::view(okvr::compose(tracking,head,units));
+        okvr::Mat4 scale{};for(unsigned i=0;i<3;++i)scale.m[i][i]=units;scale.m[3][3]=1;
+        const auto worldToTracking=okvr::inverse(okvr::multiply(okvr::inverse(okvr::view(tracking)),scale));
+        okvr::Mat4 delta[2];for(unsigned eye=0;eye<2;++eye)
+            delta[eye]=okvr::stereoClipDelta(centerView,center,worldToTracking,okvr::compose(head,eyePose[eye]),okvr::projection(fov,.03f,farDistance,true));
+        // Optional fault injection reproduces the former projected-world
+        // inversion. The normal sky coverage expectations must reject it.
+        const char* legacy=std::getenv("OKVR_TEST_LEGACY_CLIP");
+        if(legacy && std::strcmp(legacy,"1")==0)for(unsigned eye=0;eye<2;++eye) {
+            const auto eyeVP=okvr::multiply(okvr::projection(fov,.03f,farDistance,true),okvr::multiply(okvr::view(okvr::compose(head,eyePose[eye])),worldToTracking));
+            delta[eye]=okvr::multiply(eyeVP,okvr::inverse(okvr::multiply(center,centerView)));
+        }
         g.renderer->beginFrame(delta);if(g.intercepted)okvr::beginStereoHooks();
         // The native HDR target relies on opaque sky coverage. No colour clear
         // occurs here: clipping the sky must expose the previous red frame.
         g.clear(depth);g.target(colour,&depth);g.context->OMSetBlendState(nullptr,nullptr,~0u);
         D3D11_DEPTH_STENCIL_DESC skyDepth{};skyDepth.DepthEnable=true;skyDepth.DepthWriteMask=D3D11_DEPTH_WRITE_MASK_ZERO;skyDepth.DepthFunc=D3D11_COMPARISON_LESS_EQUAL;
         ComPtr<ID3D11DepthStencilState> depthState;check(g.device->CreateDepthStencilState(&skyDepth,&depthState),"Native sky depth policy");g.context->OMSetDepthStencilState(depthState.Get(),0);
-        struct Constants {okvr::Mat4 center;float distance,pad[3];} constants{center,distance,{}};
+        struct Constants {okvr::Mat4 center;float distance,pad[3];} constants{center,distance*units,{}};
         D3D11_BUFFER_DESC desc{};desc.ByteWidth=sizeof(constants);desc.Usage=D3D11_USAGE_IMMUTABLE;desc.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
         D3D11_SUBRESOURCE_DATA data{&constants,0,0};ComPtr<ID3D11Buffer> buffer;check(g.device->CreateBuffer(&desc,&data,&buffer),"Sky coverage constants");
         auto cb=buffer.Get();g.context->VSSetConstantBuffers(0,1,&cb);g.shaders(sky,blue);g.draw(okvr::StereoPass::World);

@@ -2,7 +2,7 @@
 #pragma once
 #include "okvr/game_bridge.h"
 class Character;
-namespace Ogre {class Camera;}
+namespace Ogre {class Camera;class Renderable;class Pass;}
 namespace okvr_game {
 bool initializeRig(void (*log)(const char*));
 void beginRig(const OkvrFrameInput& input,OkvrGameState& output,Character* character,Ogre::Camera* camera);

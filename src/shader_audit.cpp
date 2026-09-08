@@ -73,13 +73,22 @@ int wmain(int argc,wchar_t** argv) {
                 } else {
                     // This audit creates shaders independently; real draws
                     // must use the producing GS binding, as the GPU tests do.
-                    auto transformed=okvr::makeStereoPixelShader(code->GetBufferPointer(),code->GetBufferSize(),{31,0});
+                    const bool lighting=okvr::isDeferredLightingProgram(fields[0]);
+                    auto transformed=okvr::makeStereoPixelShader(code->GetBufferPointer(),code->GetBufferSize(),{31,0},lighting,lighting);
                     ComPtr<ID3D11PixelShader> ps;hr=device->CreatePixelShader(transformed.bytecode.data(),transformed.bytecode.size(),nullptr,&ps);
                     report<<",\"arraySlots\":"<<transformed.arraySlots;
                 }
                 if(FAILED(hr)) throw std::runtime_error("GPU rejected stereo shader: "+std::to_string(static_cast<unsigned>(hr)));
                 ++stereo;report<<",\"stereo\":true}";
-            } catch(const std::exception& e) {report<<",\"stereo\":false,\"error\":"<<json(e.what())<<'}';}
+            } catch(const std::exception& e) {
+                const auto filename="failure-"+std::to_string(total)+".asm";
+                ComPtr<ID3DBlob> assembly;
+                if(SUCCEEDED(D3DDisassemble(code->GetBufferPointer(),code->GetBufferSize(),D3D_DISASM_PRINT_HEX_LITERALS,nullptr,&assembly))) {
+                    std::ofstream dump(fs::path(argv[3]).parent_path()/filename,std::ios::binary);
+                    dump.write(static_cast<const char*>(assembly->GetBufferPointer()),assembly->GetBufferSize());
+                }
+                report<<",\"stereo\":false,\"error\":"<<json(e.what())<<",\"diagnostic\":"<<json(filename)<<'}';
+            }
         }
         report<<"\n],\"total\":"<<total<<",\"originalCompiled\":"<<original<<",\"stereoCreated\":"<<stereo<<"}\n";
         std::cout<<total<<" programs, "<<original<<" original shaders compiled, "<<stereo<<" stereo shaders created on GPU\n";

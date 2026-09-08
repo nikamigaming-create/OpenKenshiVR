@@ -86,6 +86,9 @@ struct StereoRenderer::Impl {
     RenderDiagnostic diagnostic;
     std::unique_ptr<UiRenderer> ui;
     uint64_t frame=0;
+    bool deferredLighting=false;
+    StereoPixelConstants pixelConstants{};
+    bool lightingGeometry=false;
     struct Target {
         ComPtr<ID3D11Texture2D> original,eyes;
         ComPtr<ID3D11RenderTargetView> menuSurround;
@@ -115,7 +118,7 @@ struct StereoRenderer::Impl {
         ui=std::make_unique<UiRenderer>(d);
         D3D11_BUFFER_DESC desc{};desc.ByteWidth=128;desc.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
         check(d->CreateBuffer(&desc,nullptr,&transforms),"Stereo transform constants");
-        desc.ByteWidth=16;check(d->CreateBuffer(&desc,nullptr,&mask),"Stereo resource mask");
+        desc.ByteWidth=sizeof(StereoPixelConstants);check(d->CreateBuffer(&desc,nullptr,&mask),"Stereo resource and lighting constants");
     }
     Target* find(ID3D11Texture2D* original) {
         auto i=targets.find(original);return i==targets.end()?nullptr:i->second.get();
@@ -193,11 +196,11 @@ struct StereoRenderer::Impl {
     }
     ID3D11PixelShader* pixel(ID3D11PixelShader* original,StereoEyeBinding eye,uint32_t& slots) {
         if(!original) {slots=0;return nullptr;}
-        const unsigned key=eye.registerIndex*4+eye.component;
+        const unsigned key=eye.registerIndex*4+eye.component+(deferredLighting?128:0);
         auto& result=pixels[original];if(!result.original) result.original=original;
         auto found=result.variants.find(key);
         if(found==result.variants.end()) {
-            auto code=shaderCode(original);auto generated=makeStereoPixelShader(code.data(),code.size(),eye);
+            auto code=shaderCode(original);auto generated=makeStereoPixelShader(code.data(),code.size(),eye,deferredLighting,deferredLighting);
             ComPtr<ID3D11PixelShader> shader;
             check(device->CreatePixelShader(generated.bytecode.data(),generated.bytecode.size(),nullptr,&shader),"Stereo pixel shader");
             found=result.variants.emplace(key,std::move(shader)).first;result.slots.emplace(key,generated.arraySlots);++stats.shaderCompilations;
@@ -212,12 +215,16 @@ struct StereoRenderer::Impl {
 };
 StereoRenderer::StereoRenderer(ID3D11Device* device):impl_(std::make_unique<Impl>(device)) {}
 StereoRenderer::~StereoRenderer()=default;
-void StereoRenderer::beginFrame(const Mat4 (&clipDelta)[2]) {
+void StereoRenderer::beginFrame(const Mat4 (&clipDelta)[2],const StereoLightingGeometry* geometry) {
     auto& p=*impl_;p.stats={};++p.frame;p.ui->beginFrame();
+    p.lightingGeometry=geometry!=nullptr;if(geometry)p.pixelConstants.geometry=*geometry;
     p.diagnostic.begin(p.frame,clipDelta,sizeof(clipDelta));
     p.context->UpdateSubresource(p.transforms.Get(),0,nullptr,clipDelta,0,0);
 }
-void StereoRenderer::passLabels(const char* vertex,const char* pixel) {impl_->diagnostic.labels(vertex,pixel);}
+void StereoRenderer::passLabels(const char* vertex,const char* pixel) {
+    impl_->diagnostic.labels(vertex,pixel);
+    if(pixel && *pixel)impl_->deferredLighting=isDeferredLightingProgram(pixel);
+}
 void StereoRenderer::draw(StereoPass pass,void (*invoke)(void*),void* argument) {
     if(!invoke) throw std::invalid_argument("Missing original draw");
     auto& p=*impl_;
@@ -229,6 +236,7 @@ void StereoRenderer::draw(StereoPass pass,void (*invoke)(void*),void* argument) 
         for(auto v:rt) {if(v) {p.invalidate(v);v->Release();}}p.invalidate(ds.Get());
         invoke(argument);++p.stats.sharedDraws;return;
     }
+    if(p.deferredLighting && !p.lightingGeometry)throw std::runtime_error("Deferred lighting has no current eye geometry");
     SavedDraw saved(p.context.Get());
     if(saved.gs||saved.hs||saved.ds) throw std::runtime_error("Existing geometry or tessellation stage requires an explicit stereo adapter");
     D3D11_PRIMITIVE_TOPOLOGY topology;p.context->IAGetPrimitiveTopology(&topology);
@@ -258,7 +266,7 @@ void StereoRenderer::draw(StereoPass pass,void (*invoke)(void*),void* argument) 
         if(stereo) bits|=1u<<i;
     }
     // All fallible creation/validation happens before changing caller state.
-    const uint32_t constants[4]{bits,0,0,0};p.context->UpdateSubresource(p.mask.Get(),0,nullptr,constants,0,0);
+    p.pixelConstants.layerMask[0]=bits;p.context->UpdateSubresource(p.mask.Get(),0,nullptr,&p.pixelConstants,0,0);
     saved.changed=true;
     ID3D11ShaderResourceView* empty[32]{};p.context->PSSetShaderResources(0,32,empty);
     p.context->OMSetRenderTargets(8,targets.data(),depth);

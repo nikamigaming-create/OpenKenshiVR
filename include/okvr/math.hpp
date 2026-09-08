@@ -81,6 +81,15 @@ inline Mat4 inverse(const Mat4& matrix) {
     }
     return result;
 }
+// Cancel the affine world transforms before introducing projection. Inverting
+// a projected world matrix loses near/far precision when the camera is far
+// from the scene origin, leaving sky pixels clipped behind stale HDR colour.
+inline Mat4 stereoClipDelta(const Mat4& centerView,const Mat4& centerProjection,
+                           const Mat4& worldToTracking,Pose eye,const Mat4& eyeProjection) {
+    const auto centerToTracking=multiply(worldToTracking,inverse(centerView));
+    const auto centerToEye=multiply(view(eye),centerToTracking);
+    return multiply(multiply(eyeProjection,centerToEye),inverse(centerProjection));
+}
 inline Quat yaw(float angle) { return {0,std::sin(angle/2),0,std::cos(angle/2)}; }
 struct CullingFrustum {Fov fov;float nearZ,farZ;};
 // Tight perspective enclosure of both finite eye frusta in the head frame.
