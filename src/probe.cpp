@@ -5,6 +5,7 @@
 #include <iostream>
 #include <fstream>
 #include <chrono>
+#include <charconv>
 #include <cstdlib>
 #include <string>
 int main(int argc,char** argv) {
@@ -14,7 +15,12 @@ int main(int argc,char** argv) {
         bool exerciseHaptics=false,hapticAccepted=false;
         std::filesystem::path output="local/probe";
         for(int i=1;i<argc;++i) {
-            if(std::string(argv[i])=="--frames" && i+1<argc) frames=static_cast<unsigned>(std::stoi(argv[++i]));
+            if(std::string(argv[i])=="--frames" && i+1<argc) {
+                const std::string value=argv[++i];
+                const auto parsed=std::from_chars(value.data(),value.data()+value.size(),frames);
+                if(parsed.ec!=std::errc{} || parsed.ptr!=value.data()+value.size())
+                    throw std::runtime_error("Frame count must be an integer in 1..10000");
+            }
             else if(std::string(argv[i])=="--out" && i+1<argc) output=argv[++i];
             else if(std::string(argv[i])=="--exercise-haptics") exerciseHaptics=true;
             else throw std::runtime_error("Usage: okvr_probe [--frames N] [--out DIRECTORY] [--exercise-haptics]");
@@ -27,7 +33,9 @@ int main(int argc,char** argv) {
         if(FAILED(result)) throw std::runtime_error("D3D11 device creation failed");
         XrHost xr; xr.initialize(device.Get(),1280,720,DXGI_FORMAT_R8G8B8A8_UNORM);
         TestScene scene(device.Get(),1280,720);
-        std::ofstream trace(output/"frames.csv");
+        std::ofstream trace;
+        trace.exceptions(std::ios::failbit|std::ios::badbit);
+        trace.open(output/"frames.csv");
         trace<<"frame,predicted_time,head_x,head_y,head_z,left_x,right_x,left_tracked,right_tracked,left_select,right_select,left_stick_x,left_stick_y,right_stick_x,right_stick_y,focused,right_aim_tracked,right_trigger,right_squeeze,right_primary,right_secondary,right_stick_click,right_menu,haptic_accepted\n";
         const auto start=std::chrono::steady_clock::now();
         while(xr.submittedFrames()<frames && !xr.exiting()) {
@@ -49,6 +57,7 @@ int main(int argc,char** argv) {
         }
         if(xr.submittedFrames()!=frames) throw std::runtime_error("Runtime exited before completing requested frames");
         if(exerciseHaptics && !hapticAccepted) throw std::runtime_error("Runtime did not accept haptic action");
+        trace.close();
         scene.writeMetrics(output/"metrics.json");
         std::cout<<"Submitted "<<xr.submittedFrames()<<" single-pass stereo frames (one draw, two GPU instances, zero eye copies). Captures: "<<output.string()<<'\n';
         log("Probe passed: %llu stereo frames",xr.submittedFrames());

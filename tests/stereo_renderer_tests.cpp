@@ -5,9 +5,11 @@
 #include <d3dcompiler.h>
 #include <wrl/client.h>
 #include <array>
+#include <cmath>
 #include <cstring>
 #include <cstdlib>
 #include <iostream>
+#include <limits>
 #include <stdexcept>
 #include <string>
 using Microsoft::WRL::ComPtr;
@@ -80,10 +82,10 @@ struct Gpu {
         ID3D11ShaderResourceView* empty=nullptr;context->PSSetShaderResources(0,1,&empty);
         auto rt=s.rtv.Get();context->OMSetRenderTargets(1,&rt,depth?depth->dsv.Get():nullptr);
     }
-    void begin(float shift=0,float depth=0) {
+    void begin(float shift=0,float depth=0,const okvr::StereoLightingGeometry* lighting=nullptr) {
         okvr::Mat4 transforms[2]{};
         for(unsigned eye=0;eye<2;++eye) {for(unsigned i=0;i<4;++i) transforms[eye].m[i][i]=1;transforms[eye].m[0][3]=eye?shift:-shift;transforms[eye].m[2][3]=eye?-depth:depth;}
-        renderer->beginFrame(transforms);
+        renderer->beginFrame(transforms,lighting);
         if(intercepted) okvr::beginStereoHooks();
     }
     void draw(okvr::StereoPass pass) {
@@ -107,7 +109,103 @@ struct Gpu {
         auto actual=pixel(renderer->stereoTexture(s.texture.Get()),eye,x,y);
         if(actual!=expected) {std::cerr<<why<<" eye "<<eye<<" actual "<<std::hex<<actual<<" expected "<<expected<<std::dec<<'\n';throw std::runtime_error(why);}
     }
+    void expectNear(Surface& s,unsigned eye,unsigned x,unsigned y,uint32_t expected,const char* why) {
+        const auto actual=pixel(renderer->stereoTexture(s.texture.Get()),eye,x,y);
+        for(unsigned channel=0;channel<4;++channel)
+            require(std::abs(int((actual>>(channel*8))&255)-int((expected>>(channel*8))&255))<=2,why);
+    }
 };
+void cachedSourceTransitions(Gpu& g) {
+    auto source=g.surface(),output=g.surface();
+    g.begin(.5f);g.target(source);g.shaders(full,green);g.draw(okvr::StereoPass::Shared);
+    require(!g.renderer->stereoTexture(source.texture.Get()),"Source must be unpromoted on its first cached bind");
+    auto view=source.srv.Get();
+    auto sample=[&] {g.target(output);g.context->PSSetShaderResources(0,1,&view);g.shaders(full,post);g.draw(okvr::StereoPass::Screen);};
+    sample();
+    for(unsigned eye=0;eye<2;++eye)g.expect(output,eye,16,16,0xff00ff00,"Cached mono view samples the original source in both eyes");
+    // The same SRV is cached before its source becomes an eye render target.
+    // Its metadata remains immutable; its stereo routing must change now.
+    g.target(source);g.shaders(smallTriangle,red);g.draw(okvr::StereoPass::World);
+    sample();
+    g.expect(output,0,8,16,0xff0000ff,"Cached view discovers later left-eye promotion");
+    g.expect(output,1,24,16,0xff0000ff,"Cached view discovers later right-eye promotion");
+    g.expect(output,0,24,16,0xff00ff00,"Cached promoted view preserves the left layer mask");
+    g.expect(output,1,8,16,0xff00ff00,"Cached promoted view cannot repeat the left layer");
+    // A shared write switches the same view and mask back to mono.
+    g.target(source);g.shaders(full,blue);g.draw(okvr::StereoPass::Shared);sample();
+    for(unsigned eye=0;eye<2;++eye)g.expect(output,eye,16,16,0xffff0000,"Cached view observes authoritative shared invalidation");
+    g.target(source);g.shaders(smallTriangle,red);g.draw(okvr::StereoPass::World);sample();
+    g.expect(output,0,8,16,0xff0000ff,"Layer bits update when a cached source is stereo again");
+    g.expect(output,1,24,16,0xff0000ff,"Re-promoted right source remains independent");
+    // The mask buffer still holds a stereo bit before reset. With no new frame,
+    // the first post-reset mono draw must upload zero rather than reuse it.
+    g.renderer->reset();if(g.intercepted)okvr::beginStereoHooks();sample();
+    for(unsigned eye=0;eye<2;++eye)g.expect(output,eye,16,16,0xffff0000,"Reset invalidates uploaded layer bits before a mono bind");
+}
+void frameLightingFreshness(Gpu& g) {
+    auto source=g.surface(),output=g.surface();
+    const float distanceColor[4]{.2f,.2f,.2f,1};g.clear(source,distanceColor);
+    const char* vertex=R"(
+        struct Out {float4 position:SV_POSITION;float2 uv:TEXCOORD0;float3 ray:TEXCOORD1;};
+        Out main(uint id:SV_VertexID) {Out o;o.uv=float2((id<<1)&2,id&2);
+            o.position=float4(o.uv*float2(2,-2)+float2(-1,1),.5,1);
+            o.ray=float3(o.position.xy*.1,-1);return o;})";
+    const char* light=R"(
+        Texture2D gBuf2:register(t2);SamplerState nearest:register(s2);
+        cbuffer Camera:register(b0){float4x4 inverseView;float farClip;float3 unused;float4x4 proj;}
+        float4 main(float4 pixel:SV_POSITION,float2 uv:TEXCOORD0,float3 ray:TEXCOORD1,out float outputDepth:SV_DEPTH):SV_TARGET {
+            float depth=gBuf2.Sample(nearest,uv).x;clip(depth-.00001);
+            float distance=depth*farClip;
+            float4 viewPosition=float4(normalize(ray)*distance,1);
+            float3 world=mul(viewPosition,inverseView).xyz;
+            float4 clipPoint=mul(proj,viewPosition);outputDepth=clipPoint.z/clipPoint.w;
+            return float4(world*.2+.5,1);
+        })";
+    float nativeCamera[36]{};for(unsigned i=0;i<4;++i)nativeCamera[i*4+i]=1;nativeCamera[16]=10;
+    const okvr::Fov fov{-.7853982f,.7853982f,.7853982f,-.7853982f};
+    const auto projection=okvr::projection(fov,.03f,100,true);
+    for(unsigned i=0;i<4;++i)for(unsigned j=0;j<4;++j)nativeCamera[20+i*4+j]=projection.m[j][i];
+    D3D11_BUFFER_DESC desc{};desc.ByteWidth=sizeof(nativeCamera);desc.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
+    D3D11_SUBRESOURCE_DATA data{};data.pSysMem=nativeCamera;
+    ComPtr<ID3D11Buffer> camera;check(g.device->CreateBuffer(&desc,&data,&camera),"Lighting freshness camera");
+    auto buffer=camera.Get();g.context->PSSetConstantBuffers(0,1,&buffer);
+    ComPtr<ID3D11SamplerState> sampler;g.context->PSGetSamplers(0,1,&sampler);
+    auto nearest=sampler.Get();g.context->PSSetSamplers(2,1,&nearest);
+    auto sourceView=source.srv.Get();g.context->PSSetShaderResources(2,1,&sourceView);
+    g.shaders(vertex,light);
+    uint32_t previous[2]{};
+    for(unsigned frame=0;frame<2;++frame) {
+        okvr::StereoLightingGeometry geometry{};okvr::Pose poses[2];
+        for(unsigned eye=0;eye<2;++eye) {
+            poses[eye]={{eye?.032f:-.032f,0,0},okvr::yaw(frame?(eye?.32f:-.32f):0)};
+            const auto eyeView=okvr::view(poses[eye]);
+            geometry.clipToCenter[eye]=okvr::multiply(okvr::inverse(eyeView),okvr::inverse(projection));
+            geometry.centerToClip[eye]=okvr::multiply(projection,eyeView);
+            geometry.eyeOrigin[eye][0]=poses[eye].position.x;geometry.eyeOrigin[eye][3]=1;
+        }
+        // Both frames sample the same mono view, so layer bits remain zero.
+        // Only the frame's eye geometry can change these world-position pixels.
+        g.begin(0,0,&geometry);g.clear(output);g.target(output);
+        g.renderer->passLabels("Deferred_VP","Deferred_MainLight_NoShadow");g.draw(okvr::StereoPass::Screen);
+        for(unsigned eye=0;eye<2;++eye) {
+            for(const auto xy:std::array<std::array<unsigned,2>,3>{{{4,10},{24,20},{16,16}}}) {
+                const float u=(xy[0]+.5f)/32,v=1-(xy[1]+.5f)/32;
+                auto direction=okvr::rotate(poses[eye].orientation,{std::tan(fov.left)*(1-u)+std::tan(fov.right)*u,std::tan(fov.down)*(1-v)+std::tan(fov.up)*v,-1});
+                auto dot=[](okvr::Vec3 a,okvr::Vec3 b){return a.x*b.x+a.y*b.y+a.z*b.z;};
+                direction=direction*(1/std::sqrt(dot(direction,direction)));
+                const auto origin=poses[eye].position;const float b=dot(origin,direction);
+                const auto point=origin+direction*(-b+std::sqrt(b*b+4-dot(origin,origin)));
+                uint32_t expected=0xff000000;const float components[]{point.x,point.y,point.z};
+                for(unsigned channel=0;channel<3;++channel)expected|=uint32_t(std::lround((components[channel]*.2f+.5f)*255))<<(channel*8);
+                g.expectNear(output,eye,xy[0],xy[1],expected,"Current-frame lighting constants reconstruct the expected eye ray");
+            }
+            const auto current=g.pixel(g.renderer->stereoTexture(output.texture.Get()),eye,16,16);
+            if(frame)require(current!=previous[eye],"Unchanged layer mask must not retain previous-frame eye geometry");
+            previous[eye]=current;
+        }
+    }
+    ID3D11ShaderResourceView* empty=nullptr;g.context->PSSetShaderResources(2,1,&empty);
+}
 void skyCoverage(Gpu& g) {
     const float nativeFar=120000.f,units=8.55f,distance=.95f*nativeFar/units;
     const okvr::Fov fov{-.7853982f,.7853982f,.5123895f,-.5123895f};
@@ -150,6 +248,21 @@ float4 main(uint id:SV_VertexID):SV_POSITION {
         for(unsigned eye=0;eye<2;++eye)for(const auto& sample:std::array<std::array<unsigned,2>,3>{{{16,16},{2,2},{29,29}}})
             g.expect(colour,eye,sample[0],sample[1],oldCap?0xff0000ff:0xffff0000,oldCap?"Old far cap reproduces stale HDR sky":"Native far replaces stale HDR sky in both eyes");
     }
+}
+void frameLightingIsolation(Gpu& g) {
+    auto colour=g.surface();g.begin();g.target(colour);g.shaders(full,green);
+    g.renderer->passLabels("Deferred_VP","Deferred_MainLight_NoShadow");
+    const auto before=g.calls;
+    bool rejected=false;try {g.draw(okvr::StereoPass::Screen);} catch(const std::runtime_error&) {rejected=true;}
+    require(rejected && g.calls==before+(g.intercepted?1:0),"Current deferred light still requires current eye geometry");
+    // A loading or menu frame can draw before emitting a new program label.
+    // That first draw must not inherit the previous frame's light adapter.
+    g.begin();g.clear(colour);g.target(colour);g.draw(okvr::StereoPass::Screen);
+    for(unsigned eye=0;eye<2;++eye)g.expect(colour,eye,16,16,0xff00ff00,"New frame discards stale deferred lighting classification");
+    g.renderer->passLabels("Deferred_VP","Deferred_MainLight_NoShadow");
+    g.renderer->reset();if(g.intercepted)okvr::beginStereoHooks();
+    g.draw(okvr::StereoPass::Screen);
+    for(unsigned eye=0;eye<2;++eye)g.expect(colour,eye,16,16,0xff00ff00,"Renderer reset discards deferred lighting classification");
 }
 }
 int main(int argc,char** argv) {
@@ -228,6 +341,16 @@ int main(int argc,char** argv) {
         g.renderer->compositeUi(finalEyes,eyes,std::vector<okvr::UiDraw>{{rightPanel,{}},{leftPanel,{}}});
         if(g.intercepted) okvr::selectStereoRenderer(g.context.Get(),g.renderer.get());
         for(unsigned eye=0;eye<2;++eye)g.expect(geometry,eye,16,16,0xffff0000,"Moving a window forward replaces previous overlap depth in both eyes");
+        // Malformed nearby panels must neither throw during matrix inversion
+        // nor write depth that hides a valid panel's pixels.
+        auto invalidPose=leftPanel,invalidPixels=leftPanel,invalidCrop=leftPanel;
+        invalidPose.pose.orientation.x=std::numeric_limits<float>::quiet_NaN();
+        invalidPixels.pose.position.z=invalidCrop.pose.position.z=-.3f;
+        invalidPixels.widthPixels=0;invalidCrop.cropX=invalidCrop.widthPixels;
+        if(g.intercepted)okvr::selectStereoRenderer(nullptr,nullptr);
+        g.renderer->compositeUi(finalEyes,eyes,std::vector<okvr::UiDraw>{{invalidPose,{}},{invalidPixels,{}},{invalidCrop,{}},{rightPanel,{}}});
+        if(g.intercepted)okvr::selectStereoRenderer(g.context.Get(),g.renderer.get());
+        for(unsigned eye=0;eye<2;++eye)g.expect(geometry,eye,16,16,0xffff0000,"Invalid UI surfaces cannot obscure valid panels in either eye");
         // A menu-only frame has no stereo world draw. It still needs its
         // current native background and captured UI to reach the compositor.
         g.begin();g.target(lighting);g.shaders(full,green);g.draw(okvr::StereoPass::Shared);
@@ -239,6 +362,9 @@ int main(int argc,char** argv) {
         g.renderer->reset();require(!g.renderer->uiReady(),"Reset discards captured GUI readiness and references");
         g.begin();require(!g.renderer->uiReady(),"Missing UI draw cannot reuse stale menu content");
         skyCoverage(g);
+        frameLightingIsolation(g);
+        cachedSourceTransitions(g);
+        frameLightingFreshness(g);
         const auto before=g.calls;g.context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_LINELIST);
         bool rejected=false;try {g.draw(okvr::StereoPass::World);} catch(const std::runtime_error&) {rejected=true;}
         require(rejected && g.calls==before+(g.intercepted?1:0),"Unsupported primitive rejects stereo, with exactly one fallback draw through hooks");

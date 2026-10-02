@@ -16,6 +16,10 @@ an owned equipped weapon when gameplay owns the input.
 The forearm mount is always left-handed. Its hover and click ownership both
 belong to the right controller; the left controller cannot click its own mount.
 Losing the left-arm pose hides the display and releases any held widget action.
+To read the HUD more closely, point the right controller at it and squeeze the
+left grip. Hold to enlarge the display; release to return it to forearm size.
+The enlarged display keeps its orientation and native controls. Looking away
+with the pointer while holding the grip leaves it enlarged until release.
 Native inventory, dialogue and pause shortcuts do not also fire while a pointer
 owns the UI interaction.
 Draw intent survives dropped or stale UI packets; combat and locomotion input
@@ -26,7 +30,7 @@ lost XR focus ends that intent. A temporary model rebuild does not sheathe it.
 ## Implementation
 
 The VC100 adapter identifies visible MyGUI roots and publishes bounded, pointer-free
-surface descriptions across bridge ABI 9. The bottom HUD root receives its own
+surface descriptions across bridge ABI 10. The bottom HUD root receives its own
 layer node so it can be captured separately from other shared-layer widgets.
 Per-node draw scopes select independent GPU textures. Each native draw is issued
 once. Cropped panels use a separate stereo UI depth pass followed by a color
@@ -49,8 +53,21 @@ mouse or keyboard injection is used.
 
 Floating transforms are stored in absolute game coordinates. They are converted
 back into tracking space using the current render frame's origin. The left-arm
-display uses the same tracked grip sample as the current frame. The mount offset
-is a calibration value; it is not evidence that the current arm mesh is correct.
+display joins the current image, input and native wrist publication. Its pose
+uses the solved wrist and the original calibrated controller wrist reference,
+captured before two-hand support and arm clamping, to preserve the grip mount's
+axis calibration while following the rendered hand. Missing or malformed source
+poses hide the display; they cannot fall back to a raw or previous render pose.
+Interaction uses fresh right-controller aim against the last rendered display
+surface, pose and physical extent, and waits for valid publication before
+accepting wrist hits. Inspection changes the width from 0.34m to 0.8m for the
+next rendered image without moving the mount or changing the native crop.
+The left grip must begin with valid tracking and a fresh squeeze while the
+right ray hovers the display. Held recovery, an existing drag, floating windows
+and loss of focus or the HUD-arm pose cannot start or retain inspection. Each hand
+requires tracked neutral before held buttons or grip can recover after tracking
+loss. The mount offset is a calibration value; it is not evidence that the
+current arm mesh is correct.
 An idle HUD or open inventory does not block walking. Pointing at or manipulating
 UI temporarily reserves the relevant actions; dialogue and modal game states
 retain their normal restrictions.

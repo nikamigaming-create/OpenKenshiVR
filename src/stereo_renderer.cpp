@@ -88,7 +88,7 @@ struct StereoRenderer::Impl {
     uint64_t frame=0;
     bool deferredLighting=false;
     StereoPixelConstants pixelConstants{};
-    bool lightingGeometry=false;
+    bool lightingGeometry=false,maskUploaded=false;
     struct Target {
         ComPtr<ID3D11Texture2D> original,eyes;
         ComPtr<ID3D11RenderTargetView> menuSurround;
@@ -99,7 +99,12 @@ struct StereoRenderer::Impl {
         uint64_t lastFrame=0;
     };
     template<class T> struct View {ComPtr<T> original,eyes;Target* target{};};
-    struct ResourceView {ComPtr<ID3D11ShaderResourceView> original,shared,stereo;Target* target{};};
+    struct ResourceView {
+        ComPtr<ID3D11ShaderResourceView> original,shared,stereo;
+        ComPtr<ID3D11Texture2D> source;
+        D3D11_SHADER_RESOURCE_VIEW_DESC desc{};
+        Target* target{};
+    };
     struct Vertex {
         ComPtr<ID3D11VertexShader> original;
         ComPtr<ID3D11GeometryShader> shader[2];
@@ -172,16 +177,25 @@ struct StereoRenderer::Impl {
     }
     ID3D11ShaderResourceView* srv(ID3D11ShaderResourceView* original,bool& stereo) {
         if(!original) return nullptr;
-        auto& result=srvs[original];if(!result.original) result.original=original;
-        D3D11_SHADER_RESOURCE_VIEW_DESC desc{};original->GetDesc(&desc);
-        if(desc.ViewDimension!=D3D11_SRV_DIMENSION_TEXTURE2D) throw std::runtime_error("Transformed texture slot has a non-2D resource view");
-        auto source=texture(original);result.target=find(source.Get());
+        auto& result=srvs[original];
+        if(!result.original) {
+            // A retained view keeps its immutable descriptor and source alive.
+            // Commit only after validation, so a failed first use can retry.
+            D3D11_SHADER_RESOURCE_VIEW_DESC desc{};original->GetDesc(&desc);
+            if(desc.ViewDimension!=D3D11_SRV_DIMENSION_TEXTURE2D) throw std::runtime_error("Transformed texture slot has a non-2D resource view");
+            auto source=texture(original);
+            result.desc=desc;result.source=std::move(source);result.original=original;
+        }
+        // Promotion and authoritative writes can change after this view was
+        // cached. Resolve them on every bind; never cache the stereo decision.
+        result.target=find(result.source.Get());
         stereo=result.target && result.target->written;
         auto& view=stereo?result.stereo:result.shared;
         if(!view) {
+            auto desc=result.desc;
             const auto mip=desc.Texture2D.MostDetailedMip,levels=desc.Texture2D.MipLevels;
             desc.ViewDimension=D3D11_SRV_DIMENSION_TEXTURE2DARRAY;desc.Texture2DArray={mip,levels,0,stereo?2u:1u};
-            check(device->CreateShaderResourceView(stereo?result.target->eyes.Get():source.Get(),&desc,&view),"Array shader resource view");
+            check(device->CreateShaderResourceView(stereo?result.target->eyes.Get():result.source.Get(),&desc,&view),"Array shader resource view");
         }
         return view.Get();
     }
@@ -217,6 +231,10 @@ StereoRenderer::StereoRenderer(ID3D11Device* device):impl_(std::make_unique<Impl
 StereoRenderer::~StereoRenderer()=default;
 void StereoRenderer::beginFrame(const Mat4 (&clipDelta)[2],const StereoLightingGeometry* geometry) {
     auto& p=*impl_;p.stats={};++p.frame;p.ui->beginFrame();
+    // Native program labels describe this frame's scopes. A loading/menu
+    // transition may start drawing before publishing another pixel label.
+    p.deferredLighting=false;
+    p.maskUploaded=false;
     p.lightingGeometry=geometry!=nullptr;if(geometry)p.pixelConstants.geometry=*geometry;
     p.diagnostic.begin(p.frame,clipDelta,sizeof(clipDelta));
     p.context->UpdateSubresource(p.transforms.Get(),0,nullptr,clipDelta,0,0);
@@ -266,7 +284,11 @@ void StereoRenderer::draw(StereoPass pass,void (*invoke)(void*),void* argument) 
         if(stereo) bits|=1u<<i;
     }
     // All fallible creation/validation happens before changing caller state.
-    p.pixelConstants.layerMask[0]=bits;p.context->UpdateSubresource(p.mask.Get(),0,nullptr,&p.pixelConstants,0,0);
+    // Eye geometry changes at beginFrame; within this frame only the layer
+    // bits change. The private buffer remains valid between restored draws.
+    if(!p.maskUploaded || p.pixelConstants.layerMask[0]!=bits) {
+        p.pixelConstants.layerMask[0]=bits;p.context->UpdateSubresource(p.mask.Get(),0,nullptr,&p.pixelConstants,0,0);p.maskUploaded=true;
+    }
     saved.changed=true;
     ID3D11ShaderResourceView* empty[32]{};p.context->PSSetShaderResources(0,32,empty);
     p.context->OMSetRenderTargets(8,targets.data(),depth);
@@ -335,6 +357,7 @@ ID3D11Texture2D* StereoRenderer::menuBackdrop(ID3D11Texture2D* original) {
 }
 void StereoRenderer::reset() {
     auto& p=*impl_;p.ui->reset();p.srvs.clear();p.rtvs.clear();p.dsvs.clear();p.targets.clear();p.vertices.clear();p.pixels.clear();p.stats={};
+    p.deferredLighting=false;p.lightingGeometry=false;p.maskUploaded=false;p.pixelConstants={};
 }
 const StereoRenderStats& StereoRenderer::stats() const {return impl_->stats;}
 bool StereoRenderer::uiReady() const {return impl_->ui->ready();}

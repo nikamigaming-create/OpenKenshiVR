@@ -21,13 +21,14 @@
 #include <mygui/MyGUI_InputManager.h>
 #include <core/Functions.h>
 #include "ui.hpp"
+#include "ui_input.hpp"
 #include "gameplay.hpp"
 #include "ui_surfaces.hpp"
 namespace okvr_game {
 namespace {
-unsigned held=0,previousShortcuts=0,previousReplies=0;
+unsigned held=0;
 int x=0,y=0,wheel=0;
-bool wasActive=false;
+UiShortcutRouter shortcutRouter;
 uint64_t lastPointerTarget=0;
 ULONGLONG lastFreshInput=0;
 MyGUI::MouseButton button(unsigned index) {return index?MyGUI::MouseButton::Right:MyGUI::MouseButton::Left;}
@@ -54,19 +55,18 @@ static void releaseButtons() {
 static void updateUi(const OkvrFrameInput& input,OkvrGameState& output,Character* character) {
     lastPointerTarget=input.uiInteractionActive?input.uiTargetId:0;
     MyGUI::InputManager* manager=MyGUI::InputManager::getInstancePtr();
-    const unsigned shortcuts=(input.hands[0].primary?1:0)|(input.hands[0].secondary?2:0);
-    const unsigned replies=(input.hands[1].primary?1:0)|(input.hands[0].primary?2:0)|(input.hands[0].secondary?4:0)|(input.hands[1].stickClick?8:0);
     const bool enabled=input.active && input.focused && manager && !output.loading;
     const bool dialogueAtStart=gui && gui->inDialogue();
     // A face button used as the pointer's contextual click must not also
     // activate a response, toggle inventory, or pause the simulation.
-    const unsigned pressed=enabled && wasActive && !input.uiInteractionActive?shortcuts&~previousShortcuts:0;
-    const unsigned replyPressed=enabled && wasActive && !input.uiInteractionActive?replies&~previousReplies:0;
-    previousShortcuts=shortcuts;
-    previousReplies=replies;
-    if(!enabled) {releaseButtons();wasActive=false;}
+    UiShortcutContext context;
+    context.available=manager!=0;context.world=gui && character;context.dialogue=dialogueAtStart;
+    context.loading=output.loading!=0;context.modal=(gui && gui->hasModalMessage()) || (manager && manager->isModalAny());
+    context.editor=gui && gui->isCharacterEditorMode();
+    const UiShortcutActions actions=shortcutRouter.update(input,context);
+    const unsigned pressed=actions.menus,replyPressed=actions.replies;
+    if(!enabled) releaseButtons();
     else {
-        wasActive=true;
         if(gui && input.uiSurfaceVisible && !gui->isVisible())gui->toggle();
         if(dialogueAtStart && gui->dialogue) {
             for(unsigned i=0;i<4;++i)if(replyPressed&(1u<<i)) {
@@ -127,7 +127,7 @@ static void uiUpdate(MyGUI::Gui* self,float seconds) {
     for(unsigned i=0;i<available;++i) batch[i]=pending[(readIndex+i)%32];
     readIndex=(readIndex+available)%32;count=0;
     ReleaseSRWLockExclusive(&queueLock);
-    if(cancel) {releaseButtons();requestGameplayCancel(true);wasActive=false;}
+    if(cancel) {releaseButtons();requestGameplayCancel(true);shortcutRouter.reset();}
     if(!active) {restoreUiSurfaces();return;}
     if(uiTicks<120)++uiTicks;
     // Explicit isolated-run fixture. Invoke the game's normal load request on
@@ -174,13 +174,13 @@ static void uiUpdate(MyGUI::Gui* self,float seconds) {
     }
     if(active) for(unsigned i=0;i<available;++i) {
         OkvrFrameInput& input=batch[i].input;
-        if(now-batch[i].submitted>200) {releaseButtons();requestGameplayCancel(true);wasActive=false;continue;}
+        if(now-batch[i].submitted>200) {releaseButtons();requestGameplayCancel(true);shortcutRouter.reset();continue;}
         lastFreshInput=batch[i].submitted;
         updateUi(input,next,character);
         submitGameplay(input,next);
     }
-    if(held && now-lastFreshInput>200) {releaseButtons();wasActive=false;}
-    if(now-lastFreshInput>200) requestGameplayCancel(true);
+    if(held && now-lastFreshInput>200) releaseButtons();
+    if(now-lastFreshInput>200) {requestGameplayCancel(true);shortcutRouter.reset();}
     // Refresh read-only visibility even when there are no input packets.
     if(gui) {
         MyGUI::InputManager* manager=MyGUI::InputManager::getInstancePtr();

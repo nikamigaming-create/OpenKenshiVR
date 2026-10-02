@@ -102,13 +102,14 @@ pixel positions and depth against independent asymmetric, rotated-eye fixtures,
 including a negative case using the stale narrow rays. The owned shader audit
 checks all five main/local lighting variants without distributing their source.
 
-Head and torso visibility is scoped to the first-person view. Their bones and
+Head visibility is scoped to the first-person view. The bones and
 the original mesh remain intact. For the selected character's body and clothing,
 the adapter builds a private index list from the native bone assignments. A
 triangle remains in the eye view only when all three corners are weighted to
-limbs, excluding skin blended into the hidden torso. Original vertices, skinning,
-materials and equipped
-item geometry are retained. The selected character's hair is omitted from that
+the retained skeleton, excluding the actual head subtree and skin blended into
+it. Torso, pelvis and shoulder bridges remain connected. Original vertices,
+skinning, materials and equipped item geometry are retained. The selected
+character's hair is omitted from that
 view. Unknown geometry falls back to native rendering and reports the failure.
 
 The index list is selected inside the native renderable scope, with exception-safe

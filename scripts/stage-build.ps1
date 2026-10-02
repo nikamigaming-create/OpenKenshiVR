@@ -16,7 +16,7 @@ foreach($name in $files){Copy-Item -LiteralPath (Join-Path $project "build\Relea
 $config=Get-Content -LiteralPath (Join-Path $project 'config\OpenKenshiVR.ini') -Raw
 if($Stereo){$config=$config -replace 'experimental_stereo=0','experimental_stereo=1'}
 [IO.File]::WriteAllText((Join-Path $stage 'OpenKenshiVR.ini'),$config)
-$manifest=@{utc=[DateTime]::UtcNow.ToString('o');abi=9;experimental_stereo=$Stereo.IsPresent;game_launched=$false;modules=@()}
+$manifest=@{utc=[DateTime]::UtcNow.ToString('o');abi=10;experimental_stereo=$Stereo.IsPresent;game_launched=$false;modules=@()}
 foreach($name in $files){$manifest.modules+=@{file=$name;sha256=(Get-FileHash -LiteralPath (Join-Path $stage $name) -Algorithm SHA256).Hash}}
 $manifest | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $stage 'build-manifest.json')
 Write-Output "Paired x64 modules staged in $stage; experimental stereo=$($Stereo.IsPresent). Game not launched."

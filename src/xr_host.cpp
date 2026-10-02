@@ -3,6 +3,7 @@
 #include "okvr/log.hpp"
 #include <algorithm>
 #include <cstring>
+#include <limits>
 #include <stdexcept>
 #include <string>
 namespace okvr {
@@ -16,7 +17,8 @@ XrPosef identity() { XrPosef p{}; p.orientation.w=1; return p; }
 XrHost::~XrHost() { shutdown(); }
 void XrHost::initialize(ID3D11Device* device, UINT width, UINT height, DXGI_FORMAT format) {
     if(initialized()) throw std::logic_error("XR already initialized");
-    if(!device || !width || !height) throw std::invalid_argument("Missing graphics device or dimensions");
+    if(!device || !width || !height || width>static_cast<UINT>(std::numeric_limits<int32_t>::max()) || height>static_cast<UINT>(std::numeric_limits<int32_t>::max()))
+        throw std::invalid_argument("Missing graphics device or invalid dimensions");
     try {
         uint32_t count=0;
         check(xrEnumerateInstanceExtensionProperties(nullptr,0,&count,nullptr),"enumerate extensions");
@@ -38,6 +40,7 @@ void XrHost::initialize(ID3D11Device* device, UINT width, UINT height, DXGI_FORM
         check(xrGetSystem(instance_,&system,&system_),"xrGetSystem");
         PFN_xrGetD3D11GraphicsRequirementsKHR requirementsFn=nullptr;
         check(xrGetInstanceProcAddr(instance_,"xrGetD3D11GraphicsRequirementsKHR",reinterpret_cast<PFN_xrVoidFunction*>(&requirementsFn)),"graphics requirements function");
+        if(!requirementsFn) throw std::runtime_error("Runtime returned no D3D11 graphics requirements function");
         XrGraphicsRequirementsD3D11KHR requirements{XR_TYPE_GRAPHICS_REQUIREMENTS_D3D11_KHR};
         check(requirementsFn(instance_,system_,&requirements),"graphics requirements");
         ComPtr<IDXGIDevice> dxgiDevice; ComPtr<IDXGIAdapter> adapter;
@@ -74,6 +77,7 @@ void XrHost::initialize(ID3D11Device* device, UINT width, UINT height, DXGI_FORM
             sc.format=format; sc.width=width; sc.height=height; sc.sampleCount=1; sc.faceCount=1; sc.arraySize=2; sc.mipCount=1;
             check(xrCreateSwapchain(session_,&sc,&swapchain_),"xrCreateSwapchain");
             check(xrEnumerateSwapchainImages(swapchain_,0,&count,nullptr),"image count");
+            if(!count) throw std::runtime_error("Runtime returned no swapchain images");
             images_.resize(count,{XR_TYPE_SWAPCHAIN_IMAGE_D3D11_KHR});
             check(xrEnumerateSwapchainImages(swapchain_,count,&count,reinterpret_cast<XrSwapchainImageBaseHeader*>(images_.data())),"swapchain images");
         }
@@ -185,12 +189,15 @@ void XrHost::sampleInput() {
     }
 }
 bool XrHost::begin() {
+    if(!session_) throw std::logic_error("XR is not initialized");
     if(begun_) throw std::logic_error("Previous XR frame is unfinished");
+    hands_={};
     XrEventDataBuffer event{XR_TYPE_EVENT_DATA_BUFFER};
     XrResult poll{};
     while((poll=xrPollEvent(instance_,&event))==XR_SUCCESS) {
         if(event.type==XR_TYPE_EVENT_DATA_SESSION_STATE_CHANGED) {
             const auto& change=*reinterpret_cast<XrEventDataSessionStateChanged*>(&event);
+            if(change.session!=session_) { event={XR_TYPE_EVENT_DATA_BUFFER}; continue; }
             state_=change.state; log("XR session state=%d",state_);
             if(state_==XR_SESSION_STATE_READY && !running_) {
                 XrSessionBeginInfo info{XR_TYPE_SESSION_BEGIN_INFO}; info.primaryViewConfigurationType=XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
@@ -243,7 +250,7 @@ ID3D11Texture2D* XrHost::acquireStereoTarget() {
     check(result,"wait stereo image");
     if(result==XR_TIMEOUT_EXPIRED) throw std::runtime_error("Runtime timed out an infinite image wait");
     waited_=true;
-    if(index>=images_.size()) throw std::runtime_error("Runtime returned invalid image index");
+    if(index>=images_.size() || !images_[index].texture) throw std::runtime_error("Runtime returned invalid swapchain image");
     return images_[index].texture;
 }
 void XrHost::releaseStereoTarget() {
@@ -275,12 +282,16 @@ void XrHost::shutdown() noexcept {
     for(auto& space:handSpaces_) { if(space) xrDestroySpace(space); space=XR_NULL_HANDLE; }
     for(auto& space:aimSpaces_) { if(space) xrDestroySpace(space); space=XR_NULL_HANDLE; }
     if(swapchain_) xrDestroySwapchain(swapchain_); swapchain_=XR_NULL_HANDLE;
-    images_.clear(); acquired_=false; waited_=false;
+    images_.clear(); acquired_=false; waited_=false; stereoComplete_=false;
     if(local_) xrDestroySpace(local_); local_=XR_NULL_HANDLE;
     if(headSpace_) xrDestroySpace(headSpace_); headSpace_=XR_NULL_HANDLE;
     if(session_) xrDestroySession(session_); session_=XR_NULL_HANDLE;
     if(actionSet_) xrDestroyActionSet(actionSet_); actionSet_=XR_NULL_HANDLE;
     if(instance_) xrDestroyInstance(instance_); instance_=XR_NULL_HANDLE;
     context_.Reset(); device_.Reset(); running_=false; begun_=false; exit_=false; state_=XR_SESSION_STATE_UNKNOWN;
+    system_=XR_NULL_SYSTEM_ID; submitted_=0; width_=0; height_=0; format_=DXGI_FORMAT_UNKNOWN;
+    frame_={XR_TYPE_FRAME_STATE}; views_={{{XR_TYPE_VIEW},{XR_TYPE_VIEW}}}; eyes_={}; hands_={}; headPose_={};
+    grip_=aim_=select_=stick_=trigger_=squeeze_=primary_=secondary_=stickClick_=menu_=haptic_=XR_NULL_HANDLE;
+    handPaths_={};
 }
 }

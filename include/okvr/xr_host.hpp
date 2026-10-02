@@ -19,6 +19,11 @@ struct Hand {
 };
 class XrHost {
 public:
+    XrHost()=default;
+    XrHost(const XrHost&)=delete;
+    XrHost& operator=(const XrHost&)=delete;
+    XrHost(XrHost&&)=delete;
+    XrHost& operator=(XrHost&&)=delete;
     ~XrHost();
     void initialize(ID3D11Device* device, UINT width, UINT height, DXGI_FORMAT format);
     bool begin(); // true only for a frame with valid stereo views that needs images

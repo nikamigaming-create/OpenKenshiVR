@@ -8,6 +8,7 @@ param(
 )
 $ErrorActionPreference='Stop'
 $projectRoot=Split-Path -Parent $PSScriptRoot
+if (-not (Test-Path -LiteralPath $RuntimeManifest -PathType Leaf)) { throw 'RuntimeManifest must identify an OpenXR runtime JSON file.' }
 $runtimePath=(Resolve-Path -LiteralPath $RuntimeManifest).Path
 $probePath=Join-Path $projectRoot 'build\Release\okvr_probe.exe'
 if (-not (Test-Path -LiteralPath $probePath)) { throw 'Build okvr_probe in Release first.' }
@@ -16,6 +17,16 @@ New-Item -ItemType Directory -Force -Path $OutputDirectory | Out-Null
 $outputPath=(Resolve-Path -LiteralPath $OutputDirectory).Path
 $dataPath=Join-Path $outputPath 'sim-data'
 New-Item -ItemType Directory -Force -Path $dataPath | Out-Null
+# A failed rerun must not retain a previous pass or consume queued test input.
+foreach ($name in @('result.json','frames.csv','metrics.json','left.bmp','right.bmp')) {
+    $previousFile=Join-Path $outputPath $name
+    if (Test-Path -LiteralPath $previousFile -PathType Leaf) { Remove-Item -LiteralPath $previousFile -Force }
+}
+foreach ($name in @('head_pose_command.json','controller_pose_command.json','command_ack.json')) {
+    $previousFile=Join-Path $dataPath $name
+    if (Test-Path -LiteralPath $previousFile -PathType Leaf) { Remove-Item -LiteralPath $previousFile -Force }
+}
+$startedUtc=[DateTime]::UtcNow.ToString('o')
 $names=@('XR_RUNTIME_JSON','OPENXR_SIMULATOR_HEADLESS','OPENXR_SIMULATOR_DATA_DIR','OPENXR_SIMULATOR_LOG_PATH','OKVR_LOG')
 $previous=@{}
 foreach ($name in $names) { $previous[$name]=[Environment]::GetEnvironmentVariable($name,'Process') }
@@ -34,7 +45,7 @@ try {
     if($ExerciseInput) { $arguments+='--exercise-haptics' }
     & $probePath @arguments
     if ($LASTEXITCODE -ne 0) { throw "Simulator probe failed with exit code $LASTEXITCODE" }
-    $rows=Import-Csv -LiteralPath (Join-Path $outputPath 'frames.csv')
+    $rows=@(Import-Csv -LiteralPath (Join-Path $outputPath 'frames.csv'))
     if ($rows.Count -ne $Frames) { throw "Incomplete frame trace: $($rows.Count)" }
     if ($ExerciseInput) {
         if (-not ($rows | Where-Object { [Math]::Abs([double]$_.head_x-0.25) -lt 0.001 -and $_.right_select -eq '1' -and [double]$_.right_stick_x -gt 0.5 })) {
@@ -45,8 +56,13 @@ try {
         }
     }
     $metrics=Get-Content -LiteralPath (Join-Path $outputPath 'metrics.json') -Raw | ConvertFrom-Json
-    if ($metrics.gpu_samples -eq 0 -or $metrics.last_vs_invocations -eq 0) { throw 'No GPU execution evidence returned.' }
-    [ordered]@{scope='simulator_only'; runtime_manifest=$runtimePath; frames=$Frames; input_exercised=$ExerciseInput.IsPresent; passed=$true} | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $outputPath 'result.json') -Encoding utf8
+    if ([long]$metrics.gpu_samples -le 0 -or [long]$metrics.last_vs_invocations -le 0) { throw 'No GPU execution evidence returned.' }
+    if ([long]$metrics.rendered_frames -ne $Frames) { throw 'GPU metrics do not match the requested frame count.' }
+    foreach ($eye in @('left','right')) {
+        $eyePath=Join-Path $outputPath "$eye.bmp"
+        if (-not (Test-Path -LiteralPath $eyePath -PathType Leaf) -or (Get-Item -LiteralPath $eyePath).Length -le 54) { throw "Missing or incomplete $eye eye capture." }
+    }
+    [ordered]@{scope='simulator_only'; started_utc=$startedUtc; runtime_manifest=$runtimePath; frames=$Frames; input_exercised=$ExerciseInput.IsPresent; passed=$true} | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $outputPath 'result.json') -Encoding utf8
     $metrics | Format-List
 } finally {
     foreach ($name in $names) { [Environment]::SetEnvironmentVariable($name,$previous[$name],'Process') }

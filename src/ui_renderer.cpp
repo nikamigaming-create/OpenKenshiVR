@@ -135,7 +135,7 @@ void UiRenderer::composite(ID3D11Texture2D* eyes,const Mat4 (&eyeVP)[2],const st
     for(auto i=panels.rbegin();i!=panels.rend();++i)compositeOne(eyes,eyeVP,i->surface,i->pointer,false);
 }
 void UiRenderer::compositeOne(ID3D11Texture2D* eyes,const Mat4 (&eyeVP)[2],const UiSurface& surface,const UiPointerResult& pointer,bool depthOnly) {
-    auto& p=*impl_;if(!ready(surface.captureId) || !surface.visible) return;
+    auto& p=*impl_;if(!ready(surface.captureId) || !uiSurfaceValid(surface)) return;
     auto& capture=p.captures.at(surface.captureId);
     auto& output=p.output;if(output.texture.Get()!=eyes)output={};D3D11_TEXTURE2D_DESC desc{};eyes->GetDesc(&desc);
     if(desc.ArraySize!=2 || desc.SampleDesc.Count!=1) throw std::runtime_error("GUI composite requires two final eye layers");

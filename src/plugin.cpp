@@ -9,6 +9,7 @@
 #include "okvr/ui_interaction.hpp"
 #include "okvr/ui_space.hpp"
 #include "okvr/eye_capture.hpp"
+#include "okvr/frame_timing.hpp"
 #include <MinHook.h>
 #include <algorithm>
 #include <memory>
@@ -59,6 +60,8 @@ struct State {
     UiSpace ui;
     OkvrFrameInput frameInput{};
     XrTime previousInputTime=0;
+    FrameTiming timing;
+    bool measureTiming=false;
     std::vector<StereoPass> scopes;
     std::string lastVertexProgram,lastPixelProgram;
 };
@@ -162,6 +165,7 @@ HRESULT STDMETHODCALLTYPE presentHook(IDXGISwapChain* chain,UINT interval,UINT f
 }
 void resetRenderer() {
     auto& s=*state;endStereoHooks();selectStereoRenderer(nullptr,nullptr);s.xr.shutdown();s.stereo.reset();
+    s.timing.reset(s.context.Get());
     s.xrFrame=false;s.gpuFrame=false;s.xrAttempted=false;s.referenceValid=false;s.scopes.clear();
     s.lastFramePresented=false;s.uiReady=false;s.ui=UiSpace{};s.previousInputTime=0;
     AcquireSRWLockExclusive(&hapticLock);hapticCount=0;ReleaseSRWLockExclusive(&hapticLock);
@@ -195,6 +199,9 @@ void initializeRenderer() {
     D3D11_TEXTURE2D_DESC desc{};backbuffer->GetDesc(&desc);s.width=desc.Width;s.height=desc.Height;
     s.xr.initialize(s.device.Get(),desc.Width,desc.Height,desc.Format);
     s.stereo=std::make_unique<StereoRenderer>(s.device.Get());selectStereoRenderer(s.context.Get(),s.stereo.get());
+    char measure[8]{};const DWORD measureLength=GetEnvironmentVariableA("OKVR_FRAME_TIMING",measure,sizeof(measure));
+    s.measureTiming=measureLength==1 && measure[0]=='1' && s.timing.initialize(s.device.Get());
+    if(measureLength==1 && measure[0]=='1')log("Frame timing: enabled=%u; CPU after XR wait through submission; GPU render/UI/copies; capture excluded",unsigned(s.measureTiming));
     log("Experimental game stereo initialized; deferred eye uniforms, culling, first-person rig and interactive GUI remain unverified");
 }
 void fillPose(OkvrPose& output,const Pose& input) {
@@ -223,7 +230,7 @@ void fillInput(OkvrFrameInput& input) {
     }
     input.active=s.lastFramePresented && input.focused;
     const float seconds=s.previousInputTime && s.xr.predictedTime()>s.previousInputTime?float(s.xr.predictedTime()-s.previousInputTime)*1e-9f:0.f;s.previousInputTime=s.xr.predictedTime();
-    s.ui.sync(s.gameState,input);
+    s.ui.syncInteraction(s.gameState,input);
     for(auto& p:s.ui.panels)p.second.surface.visible=p.second.surface.visible && s.uiReady && s.stereo->uiSurfaceReady(p.first);
     s.ui.input(input,seconds);
     s.frameInput=input;
@@ -258,13 +265,14 @@ void finishRenderer() {
     s.lastFramePresented=false;s.uiReady=false;
     if(!s.xrFrame) return;
     s.xrFrame=false;
-    if(!s.gpuFrame) {s.xr.end();return;}
+    if(!s.gpuFrame) {if(s.measureTiming)s.timing.closeGpu(s.context.Get());s.xr.end();if(s.measureTiming)s.timing.end(s.context.Get(),s.gameState.inGame && !s.gameState.loading,false);return;}
     s.gpuFrame=false;
     if(stereoHooksFailed()) {
-        log("Game stereo frame rejected: %s (vertex=%s pixel=%s)",stereoHooksFailure(),s.lastVertexProgram.c_str(),s.lastPixelProgram.c_str());s.experimentalStereo=false;s.xr.end();return;
+        log("Game stereo frame rejected: %s (vertex=%s pixel=%s)",stereoHooksFailure(),s.lastVertexProgram.c_str(),s.lastPixelProgram.c_str());s.experimentalStereo=false;if(s.measureTiming)s.timing.closeGpu(s.context.Get());s.xr.end();if(s.measureTiming)s.timing.end(s.context.Get(),s.gameState.inGame && !s.gameState.loading,false);return;
     }
     ComPtr<ID3D11Texture2D> backbuffer;
     ID3D11Texture2D* submittedEyes=nullptr;
+    UiSurface renderedSurfaces[OKVR_MAX_UI_SURFACES];unsigned renderedSurfaceCount=0;
     if(s.stereo && SUCCEEDED(s.swapchain->GetBuffer(0,IID_PPV_ARGS(&backbuffer)))) {
         auto eyes=s.stereo->stereoTexture(backbuffer.Get());
         if(!eyes && (!s.gameState.inGame || s.gameState.loading)) eyes=s.stereo->menuBackdrop(backbuffer.Get());
@@ -275,12 +283,19 @@ void finishRenderer() {
             s.uiReady=s.stereo->uiReady();
             if(s.uiReady) {
                 Mat4 eyeVP[2];for(unsigned i=0;i<2;++i) eyeVP[i]=multiply(projection(s.xr.eye(i).fov,.03f,s.frameFar,true),view(s.xr.eye(i).pose));
-                // Refresh against this image's origin and the same XR grip/head
-                // sample used by the native camera before submitting either eye.
-                s.ui.sync(s.gameState,s.frameInput,false);
+                // Join this image's native solved wrist to its XR sample;
+                // interaction used fresh aim against the last rendered HUD.
+                s.ui.syncRender(s.gameState,s.frameInput);
                 std::vector<UiDraw> panels;
                 for(const auto& p:s.ui.panels)panels.push_back({p.second.surface,p.first==s.ui.target?s.ui.pointer:UiPointerResult{}});
                 s.stereo->compositeUi(eyes,eyeVP,panels);
+                // Match compositeOne's inclusion policy and reverse color-pass
+                // order, including this image's solved/expanded wrist. Count
+                // overflow is rejected by capture rather than silently omitted.
+                for(auto panel=panels.rbegin();panel!=panels.rend();++panel)if(uiSurfaceValid(panel->surface) && s.stereo->uiSurfaceReady(panel->surface.captureId)) {
+                    if(renderedSurfaceCount<OKVR_MAX_UI_SURFACES)renderedSurfaces[renderedSurfaceCount]=panel->surface;
+                    ++renderedSurfaceCount;
+                }
             }
             auto target=s.xr.acquireStereoTarget();s.context->CopyResource(target,eyes);
             s.xr.releaseStereoTarget();s.context->CopySubresourceRegion(backbuffer.Get(),0,0,0,0,eyes,0,nullptr);
@@ -290,8 +305,10 @@ void finishRenderer() {
             if(s.xr.submittedFrames()==0) log("First experimental game stereo image transferred: world=%llu screen=%llu shared=%llu",s.stereo->stats().worldDraws,s.stereo->stats().screenDraws,s.stereo->stats().sharedDraws);
         }
     }
+    if(s.measureTiming)s.timing.closeGpu(s.context.Get());
     s.xr.end();
-    if(submittedEyes)captureEyeImages(s.context.Get(),submittedEyes,s.frames,s.xr.submittedFrames(),s.frameInput,s.gameState);
+    if(s.measureTiming)s.timing.end(s.context.Get(),s.gameState.inGame && !s.gameState.loading,s.lastFramePresented);
+    if(submittedEyes)captureEyeImages(s.context.Get(),submittedEyes,s.frames,s.xr.submittedFrames(),s.frameInput,s.gameState,renderedSurfaces,renderedSurfaceCount);
 }
 void managerHook(void* manager) {
     auto& s=*state;
@@ -301,10 +318,16 @@ void managerHook(void* manager) {
         pollGameAdapter();
         if(s.gameReady) {initializeRenderer();s.xrFrame=s.experimentalStereo && s.xr.initialized() && s.xr.begin();}
         if(s.gameReady) {
+            if(s.measureTiming && s.xrFrame) {
+                FrameTimingSample sample;
+                while(s.timing.consume(s.context.Get(),sample))log("Frame timing: frame=%llu CPU-render-submit-ms=%.4f GPU-render-ms=%.4f GPU-valid=%u cycle-ms=%.4f omitted=%llu in-game=%u submitted=%u",sample.frame,sample.cpuRenderSubmitMs,sample.gpuRenderMs,unsigned(sample.gpuValid),sample.cycleMs,s.timing.omitted(),unsigned(sample.inGame),unsigned(sample.submitted));
+                s.timing.begin(s.context.Get(),s.frames);
+            }
             OkvrFrameInput input{}; input.size=sizeof(input); input.abi=OKVR_GAME_ABI; input.frameId=s.frames;
             fillInput(input);
             s.gameState={};s.gameState.size=sizeof(s.gameState);
             if(s.gameBegin(&input,&s.gameState)!=1) s.gameState.ready=0;
+            if(s.measureTiming)s.timing.openGpu(s.context.Get());
             beginRenderer();
         }
     } catch(const std::exception& e) {

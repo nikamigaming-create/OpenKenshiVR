@@ -20,6 +20,7 @@
 #include <core/Functions.h>
 #include "render_audit.hpp"
 #include "rig_visibility.hpp"
+#include "rig_hand_geometry.hpp"
 namespace okvr_game {
 namespace {
 typedef void (*SceneExecute)(Ogre::CompositorPassScene*,const Ogre::Camera*);
@@ -103,6 +104,7 @@ void object(Ogre::SceneManager* manager,Ogre::Renderable* renderable,const Ogre:
 }
 void operation(Ogre::SubEntity* entity,Ogre::RenderOperation& value) {
     operationOriginal(entity,value);
+    if(inFrame())observeRigHandGeometry(frameId,entity,value);
     if(inFrame())filterRigOperation(entity,value);
 }
 void bind(Ogre::RenderSystem* renderer,Ogre::GpuProgram* program) {

@@ -38,6 +38,10 @@ The latest verified run completed 240 stereo frames and received head/aim poses,
 
 Headless GPU tests check both array layers, per-eye and shared texture samples, mip loads, dimensions, immediate constants, packed shader semantics, clip transforms and separate depth occlusion. Interaction tests check VR UI clicks, dragging, scrolling and focus/tracking cancellation. These tests do not operate desktop apps or the game.
 
+Reliability regressions also cover immediate controller handoff, malformed panel data, XR teardown/restart and capture metadata validation. See the [2026-10-01 polish notes](docs/polish-2026-10-01.md) for the changes, passing checks and remaining acceptance work.
+
+The [2026-10-02 native checkpoint](docs/native-verification-2026-10-02.md) records a loaded game and a completed wrist motion take. Body-camera visibility, open weapon grips and performance still fail acceptance; this build is not certified for headset play.
+
 ## Owned shader audit
 
 ```powershell
@@ -59,8 +63,10 @@ The original DLLs/configuration in the workspace are reference inputs and ignore
 
 The current vanilla human fixture renders both tracked arms, an Iron Club at its
 native hand socket, and the HUD on the left forearm. Draw, sheath and redraw have
-been observed in final-eye captures. This is still an incomplete grip: that
-stock skeleton has no articulated finger chains and the fingers remain open.
+been observed in final-eye captures. This is still an incomplete grip:
+previous captures show open fingers. Metadata from the owned stock male/female
+skeletons confirms no articulated finger chains; a convincing grip path and the
+currently loaded character still need verification.
 World/sky artifacts also remain in motion captures. Neither a complete weapon
 grip nor general visual acceptance has passed.
 

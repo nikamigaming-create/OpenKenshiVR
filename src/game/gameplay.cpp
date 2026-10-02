@@ -14,6 +14,7 @@
 #include <kenshi/CharStats.h>
 #include <kenshi/Gear.h>
 #include <kenshi/GunClass.h>
+#include <kenshi/Building/TurretBuilding.h>
 #include <kenshi/Damages.h>
 #include <kenshi/Globals.h>
 #include <kenshi/GameWorld.h>
@@ -23,6 +24,7 @@
 #include <kenshi/util/UtilityT.h>
 #include <core/Functions.h>
 #include "gameplay.hpp"
+#include "gameplay_input.hpp"
 #include "ui.hpp"
 #include "identity.hpp"
 namespace okvr_game {
@@ -31,19 +33,20 @@ void cancelGameplay();
 namespace {
 void (*pulse)(uint32_t,float,float)=0;void (*note)(const char*)=0;
 hand owner,item;
-bool moving=false,wasActive=false,triggerHeld=false,interactHeld=false,armed=false,previousValid=false;
+bool moving=false,wasActive=false,previousValid=false;
+GameplayButtonGate triggerButton,interactButton,weaponButton;
 Ogre::Vector3 previousStart,previousEnd;
+OkvrPose previousTrackingOrigin={};
 int64_t previousTime=0;uint64_t previousFrame=0;
 ULONGLONG nextStrike=0;
 ULONGLONG nextShot=0;
 bool ownsRangedMode=false;
-bool weaponButtonHeld=false;
 bool drawOwned=false,reportedIdleSheathe=false;
 OkvrObjectKey drawOwner={},drawItem={};
 __declspec(thread) bool equipmentTransition=false;
 MovementMode savedMovementMode=MOVE_NORMAL;
 SRWLOCK controlLock=SRWLOCK_INIT;
-OkvrObjectKey controlOwner={};ULONGLONG controlUntil=0;
+OkvrObjectKey controlOwner={};GameplayControlState controlState;
 void (*impactOriginal)(CombatClass*)=0;
 void (*shootOriginal)(GunClass*,Character*,RootObject*,StatsEnumerated,const Ogre::Vector3&)=0;
 void (*rangedOriginal)(RangedCombatClass*,float,const hand&,const hand&)=0;
@@ -58,6 +61,143 @@ void (*unequipOriginal)(CharacterHuman*,const std::string&,Item*)=0;
 bool sameKey(const OkvrObjectKey& key,const hand& h) {return key.type==unsigned(h.type)&&key.container==h.container&&key.containerSerial==h.containerSerial&&key.index==h.index&&key.serial==h.serial;}
 bool sameKey(const OkvrObjectKey& a,const OkvrObjectKey& b) {return a.type==b.type && a.container==b.container && a.containerSerial==b.containerSerial && a.index==b.index && a.serial==b.serial;}
 OkvrObjectKey keyOf(const hand& h) {OkvrObjectKey key={unsigned(h.type),h.container,h.containerSerial,h.index,h.serial};return key;}
+
+// Passive, opt-in native contract evidence. Only stable handles are used to
+// reacquire objects after native calls; the audit requests no gameplay changes.
+bool turretAuditEnabled=false;
+SRWLOCK turretAuditLock=SRWLOCK_INIT;
+struct TurretAuditState {
+    bool candidate,started,closed;
+    OkvrObjectKey candidateOperator,candidateTurret,operatorKey,turretKey;
+    ULONGLONG startedAt,nextSnapshot;
+    unsigned records,snapshots,shots,aims;
+} turretAudit={};
+void (*turretAimOriginal)(TurretBuilding*,const Ogre::Vector3&)=0;
+void (*turretGunAimOriginal)(GunClassTurret*,const Ogre::Vector3&)=0;
+__declspec(thread) unsigned turretRangedDepth=0;
+struct TurretAuditContext {Character* self;GunClassTurret* gun;TurretBuilding* building;};
+enum TurretAuditEvent {TURRET_AUDIT_SNAPSHOT,TURRET_AUDIT_SHOT,TURRET_AUDIT_AIM,TURRET_AUDIT_RESULT};
+void turretAuditWriteLocked(const char* event,const char* detail,ULONGLONG now) {
+    char message[1792];
+    _snprintf_s(message,sizeof(message),_TRUNCATE,"Turret audit: seq=%u elapsed_ms=%llu thread=%lu event=%s %s",++turretAudit.records,now-turretAudit.startedAt,GetCurrentThreadId(),event,detail);
+    if(note)note(message);
+}
+void turretAuditCloseLocked(const char* reason,ULONGLONG now) {
+    if(!turretAudit.started || turretAudit.closed)return;
+    turretAudit.closed=true;
+    char detail[256];
+    _snprintf_s(detail,sizeof(detail),_TRUNCATE,"reason=%s ranged_pairs_started=%u shoot_requests=%u aim_requests=%u observations_only=1",reason,turretAudit.snapshots,turretAudit.shots,turretAudit.aims);
+    if(turretAudit.records<160)turretAuditWriteLocked("closed",detail,now);
+}
+bool turretAuditContext(Character* self,GunClass* gun,TurretAuditContext& context) {
+    if(!self || self->isDestroyed() || !gun || !self->rangedCombat || !self->rangedCombat->isInRangedCombatMode() || self->rangedCombat->getGun()!=gun)return false;
+    GunClassTurret* turret=gun->isTurret();
+    TurretBuilding* building=turret?turret->turretBuilding:0;
+    if(!building || !building->isValid() || building->gunClass!=turret || !sameHandle(building->getOccupant(),self->getHandle()))return false;
+    context.self=self;context.gun=turret;context.building=building;return true;
+}
+// The selected mounted operator must appear in two matching native updateT
+// entries before the one capture window starts. Other characters are ignored.
+bool turretAuditObserve(Character* self,GunClass* gun,TurretAuditEvent event,bool mayStart,TurretAuditContext& context,unsigned* pair=0) {
+    if(!turretAuditEnabled)return false;
+    AcquireSRWLockShared(&turretAuditLock);const bool closed=turretAudit.closed;ReleaseSRWLockShared(&turretAuditLock);
+    if(closed)return false;
+    const hand selected=ou && ou->player?ou->player->selectedCharacter:hand();
+    const bool valid=self && sameHandle(selected,self->getHandle()) && turretAuditContext(self,gun,context);
+    const bool selectedOperator=valid && sameHandle(selected,self->getHandle());
+    const ULONGLONG now=GetTickCount64();
+    AcquireSRWLockExclusive(&turretAuditLock);
+    bool observe=false;
+    if(turretAudit.started && !turretAudit.closed) {
+        if(!sameKey(turretAudit.operatorKey,selected))turretAuditCloseLocked("selection_changed",now);
+        else if(self && sameKey(turretAudit.operatorKey,self->getHandle()) && (!valid || !sameKey(turretAudit.turretKey,context.building->getHandle())))turretAuditCloseLocked("mounted_ownership_changed",now);
+        else if(now-turretAudit.startedAt>=30000)turretAuditCloseLocked("window_elapsed",now);
+    }
+    if(!turretAudit.started && !turretAudit.closed) {
+        if(turretAudit.candidate && !sameKey(turretAudit.candidateOperator,selected))turretAudit.candidate=false;
+        if(mayStart && selectedOperator) {
+            const OkvrObjectKey operatorKey=keyOf(self->getHandle()),turretKey=keyOf(context.building->getHandle());
+            if(!turretAudit.candidate || !sameKey(turretAudit.candidateOperator,operatorKey) || !sameKey(turretAudit.candidateTurret,turretKey)) {
+                turretAudit.candidate=true;turretAudit.candidateOperator=operatorKey;turretAudit.candidateTurret=turretKey;
+            } else {
+                turretAudit.started=true;turretAudit.startedAt=now;turretAudit.operatorKey=operatorKey;turretAudit.turretKey=turretKey;
+                turretAuditWriteLocked("started","window_ms=30000 record_cap=160 observations_only=1",now);
+            }
+        } else if(!selectedOperator && self && turretAudit.candidate && sameKey(turretAudit.candidateOperator,self->getHandle()))turretAudit.candidate=false;
+    }
+    if(turretAudit.started && !turretAudit.closed && selectedOperator && sameKey(turretAudit.operatorKey,self->getHandle()) && sameKey(turretAudit.turretKey,context.building->getHandle())) {
+        if(event==TURRET_AUDIT_SNAPSHOT && now>=turretAudit.nextSnapshot && turretAudit.snapshots<30) {
+            turretAudit.nextSnapshot=now+1000;++turretAudit.snapshots;if(pair)*pair=turretAudit.snapshots;observe=true;
+        } else if(event==TURRET_AUDIT_SHOT && turretAudit.shots<16){++turretAudit.shots;if(pair)*pair=turretAudit.shots;observe=true;}
+        else if(event==TURRET_AUDIT_AIM && turretAudit.aims<64){++turretAudit.aims;observe=true;}
+        else if(event==TURRET_AUDIT_RESULT)observe=true;
+    }
+    ReleaseSRWLockExclusive(&turretAuditLock);return observe;
+}
+void turretAuditRecord(const TurretAuditContext& context,const char* event,const char* detail) {
+    const ULONGLONG now=GetTickCount64();
+    const hand selected=ou && ou->player?ou->player->selectedCharacter:hand();
+    const bool occupied=sameHandle(context.building->getOccupant(),context.self->getHandle());
+    AcquireSRWLockExclusive(&turretAuditLock);
+    if(!turretAudit.closed) {
+        if(now-turretAudit.startedAt>=30000)turretAuditCloseLocked("window_elapsed",now);
+        else if(turretAudit.records>=159)turretAuditCloseLocked("record_cap",now);
+        else if(!sameKey(turretAudit.operatorKey,selected))turretAuditCloseLocked("selection_changed",now);
+        else if(!occupied || !sameKey(turretAudit.operatorKey,context.self->getHandle()) || !sameKey(turretAudit.turretKey,context.building->getHandle()))turretAuditCloseLocked("mounted_ownership_changed",now);
+        else turretAuditWriteLocked(event,detail,now);
+    }
+    ReleaseSRWLockExclusive(&turretAuditLock);
+}
+void turretAuditSnapshot(const TurretAuditContext& context,const char* event,const char* extra="") {
+    const OkvrObjectKey operatorKey=keyOf(context.self->getHandle()),turretKey=keyOf(context.building->getHandle());
+    const Ogre::Vector3 barrel=context.gun->getBarrelPos(),last=context.gun->lastTarget,target=context.building->currentAimTarget,direction=context.building->currentAimDir;
+    char detail[1536];
+    _snprintf_s(detail,sizeof(detail),_TRUNCATE,
+        "operator=%u:%u:%u:%u:%u turret=%u:%u:%u:%u:%u occupant_match=%u gun_user_match=%u active=%u reloading=%u animation_ready=%u out_of_power=%u aim_closeness=%.6g ammo=%d stat=%u barrel=%.6g,%.6g,%.6g last_target=%.6g,%.6g,%.6g building_target=%.6g,%.6g,%.6g building_direction=%.6g,%.6g,%.6g ranged_depth=%u %s",
+        operatorKey.type,operatorKey.container,operatorKey.containerSerial,operatorKey.index,operatorKey.serial,turretKey.type,turretKey.container,turretKey.containerSerial,turretKey.index,turretKey.serial,
+        unsigned(sameHandle(context.building->getOccupant(),context.self->getHandle())),unsigned(sameHandle(context.gun->user,context.self->getHandle())),unsigned(context.gun->isActive()),unsigned(context.gun->isReloading()),unsigned(context.gun->isAnimationReadyToShoot()),unsigned(context.gun->isOutOfPower()),context.gun->getAimCloseness(),context.gun->numShotsCurrent,unsigned(context.building->getStatUsed()),
+        barrel.x,barrel.y,barrel.z,last.x,last.y,last.z,target.x,target.y,target.z,direction.x,direction.y,direction.z,turretRangedDepth,extra);
+    turretAuditRecord(context,event,detail);
+}
+bool turretAuditResolve(const hand& operatorHandle,TurretAuditContext& context) {
+    Character* self=operatorHandle.getCharacter();
+    if(!self || self->isDestroyed()) {
+        AcquireSRWLockExclusive(&turretAuditLock);
+        if(turretAudit.started && sameKey(turretAudit.operatorKey,operatorHandle))turretAuditCloseLocked("operator_unavailable",GetTickCount64());
+        ReleaseSRWLockExclusive(&turretAuditLock);return false;
+    }
+    return turretAuditObserve(self,self && !self->isDestroyed() && self->rangedCombat?self->rangedCombat->getGun():0,TURRET_AUDIT_RESULT,false,context);
+}
+void turretAuditAimRequest(TurretBuilding* building,GunClassTurret* gun,const Ogre::Vector3& aim,const char* origin) {
+    if(building && building->isValid()) {
+        if(!gun)gun=building->gunClass;
+        AcquireSRWLockExclusive(&turretAuditLock);
+        if(turretAudit.started && sameKey(turretAudit.turretKey,building->getHandle()) && !sameKey(turretAudit.operatorKey,building->getOccupant()))turretAuditCloseLocked("mounted_ownership_changed",GetTickCount64());
+        const bool closed=turretAudit.closed;
+        ReleaseSRWLockExclusive(&turretAuditLock);
+        Character* self=closed?0:building->getOccupant().getCharacter();TurretAuditContext context;
+        if(!closed && turretAuditObserve(self,gun,TURRET_AUDIT_AIM,false,context)) {
+            char detail[192];
+            _snprintf_s(detail,sizeof(detail),_TRUNCATE,"origin=%s world_point=%.6g,%.6g,%.6g ranged_depth=%u",origin,aim.x,aim.y,aim.z,turretRangedDepth);
+            turretAuditRecord(context,"aim_request",detail);
+        }
+    }
+}
+void turretAimHook(TurretBuilding* building,const Ogre::Vector3& aim) {
+    if(!turretAuditEnabled){turretAimOriginal(building,aim);return;}
+    // Audit state and borrowed pointers expire before the native operation.
+    // A diagnostic failure must not skip the original native request.
+    try {turretAuditAimRequest(building,0,aim,"building");} catch(...) {}
+    turretAimOriginal(building,aim);
+}
+void turretGunAimHook(GunClassTurret* gun,const Ogre::Vector3& aim) {
+    if(!turretAuditEnabled){turretGunAimOriginal(gun,aim);return;}
+    // Native turret gun aim publishes directly without the building wrapper.
+    // Both passive origins share the existing window and aim-record cap.
+    try {turretAuditAimRequest(gun?gun->turretBuilding:0,gun,aim,"gun");} catch(...) {}
+    turretGunAimOriginal(gun,aim);
+}
+
 void drawIntent(Character* self,Item* weapon) {
     AcquireSRWLockExclusive(&controlLock);drawOwned=self && weapon;reportedIdleSheathe=false;
     if(drawOwned){drawOwner=keyOf(self->getHandle());drawItem=keyOf(weapon->getHandle());}ReleaseSRWLockExclusive(&controlLock);
@@ -91,7 +231,14 @@ void unequipHook(CharacterHuman* self,const std::string& section,Item* weapon) {
 }
 bool manualControl(Character* c) {
     if(!c)return false;
-    AcquireSRWLockShared(&controlLock);const bool result=GetTickCount64()<controlUntil && sameKey(controlOwner,c->getHandle());ReleaseSRWLockShared(&controlLock);return result;
+    AcquireSRWLockShared(&controlLock);const bool result=controlState.manualCombat(GetTickCount64()) && sameKey(controlOwner,c->getHandle());ReleaseSRWLockShared(&controlLock);return result;
+}
+bool freshControl(Character* c) {
+    if(!c)return false;
+    AcquireSRWLockShared(&controlLock);const bool result=controlState.fresh(GetTickCount64()) && sameKey(controlOwner,c->getHandle());ReleaseSRWLockShared(&controlLock);return result;
+}
+void clearCombatControl() {
+    AcquireSRWLockExclusive(&controlLock);controlState.clearCombat();ReleaseSRWLockExclusive(&controlLock);
 }
 void impactHook(CombatClass* combat) {
     if(!manualControl(combat->me)){impactOriginal(combat);return;}
@@ -103,11 +250,44 @@ void impactHook(CombatClass* combat) {
     impactOriginal(combat);
 }
 void shootHook(GunClass* gun,Character* self,RootObject* target,StatsEnumerated stat,const Ogre::Vector3& aim) {
-    if(!vrShot && manualControl(self)) return;
+    // Context-selected mounted turrets keep their native operator, targeting,
+    // power and reload path until a controller-specific turret contract exists.
+    if(!vrShot && manualControl(self) && !gun->isTurret()) return;
+    if(!turretAuditEnabled){shootOriginal(gun,self,target,stat,aim);return;}
+    TurretAuditContext context;hand auditedOperator;bool observed=false;unsigned shot=0;
+    if(turretAuditEnabled && turretAuditObserve(self,gun,TURRET_AUDIT_SHOT,false,context,&shot)) {
+        auditedOperator=self->getHandle();observed=true;
+        const OkvrObjectKey targetKey=target?keyOf(target->getHandle()):OkvrObjectKey();
+        char detail[384];
+        _snprintf_s(detail,sizeof(detail),_TRUNCATE,"shoot_call=%u target_null=%u target=%u:%u:%u:%u:%u requested_stat=%u world_point=%.6g,%.6g,%.6g",shot,unsigned(target==0),targetKey.type,targetKey.container,targetKey.containerSerial,targetKey.index,targetKey.serial,unsigned(stat),aim.x,aim.y,aim.z);
+        turretAuditSnapshot(context,"shoot_request",detail);
+    }
+    context.self=0;context.gun=0;context.building=0;
     shootOriginal(gun,self,target,stat,aim);
+    if(observed && turretAuditResolve(auditedOperator,context)) {
+        char detail[64];_snprintf_s(detail,sizeof(detail),_TRUNCATE,"shoot_call=%u",shot);
+        turretAuditSnapshot(context,"shoot_result",detail);
+    }
 }
 void rangedHook(RangedCombatClass* ranged,float dt,const hand& designated,const hand& suggested) {
-    if(!manualControl(ranged->me)){rangedOriginal(ranged,dt,designated,suggested);return;}
+    GunClass* gun=ranged->getGun();
+    if(!manualControl(ranged->me) || (gun && gun->isTurret())) {
+        if(!turretAuditEnabled){rangedOriginal(ranged,dt,designated,suggested);return;}
+        TurretAuditContext context;hand auditedOperator;unsigned pair=0;char detail[64]={};
+        const bool sampled=turretAuditObserve(ranged->me,gun,TURRET_AUDIT_SNAPSHOT,true,context,&pair);
+        if(sampled){auditedOperator=ranged->me->getHandle();_snprintf_s(detail,sizeof(detail),_TRUNCATE,"ranged_pair=%u",pair);turretAuditSnapshot(context,"ranged_before",detail);}
+        context.self=0;context.gun=0;context.building=0;
+        {
+            struct NativeRangedScope {NativeRangedScope(){++turretRangedDepth;}~NativeRangedScope(){--turretRangedDepth;}} nativeScope;
+            rangedOriginal(ranged,dt,designated,suggested);
+        }
+        if(sampled && turretAuditResolve(auditedOperator,context))turretAuditSnapshot(context,"ranged_result",detail);
+        return;
+    }
+    if(turretAuditEnabled) {
+        TurretAuditContext context;
+        turretAuditObserve(ranged->me,gun,TURRET_AUDIT_RESULT,false,context);
+    }
     // Native MT still owns reload timing, inventory charges, string/ammo
     // visuals and skill accounting. VR owns aim and deliberate shot requests;
     // the normal targeting branch must not move this character toward an AI target.
@@ -130,10 +310,10 @@ void movementHook(CharMovement* movement,float dt) {
         if(mine){count=actionCount;for(unsigned i=0;i<count;++i)batch[i]=actionPackets[i];actionCount=0;actionCancel=false;}
         ReleaseSRWLockExclusive(&inputLock);
         const bool ownsMovement=self && wasActive && sameHandle(owner,self->getHandle());
-        if(ownsMovement && (cancel || !manualControl(self))) cancelGameplay();
+        if(ownsMovement && (cancel || !freshControl(self))) cancelGameplay();
         const ULONGLONG now=GetTickCount64();
         for(unsigned i=0;i<count;++i) {
-            if(now-batch[i].submitted>200 || !_finite(dt) || dt<=0) {cancelGameplay();continue;}
+            if(now-batch[i].submitted>GAMEPLAY_INPUT_TIMEOUT_MS || !_finite(dt) || dt<=0) {cancelGameplay();continue;}
             updateGameplay(batch[i].input,batch[i].state,self);
         }
     } catch(...) {cancelGameplay();if(note)note("Native actions cancelled after update failure");}
@@ -152,17 +332,19 @@ Ogre::Vector3 vec(const float* p){return Ogre::Vector3(p[0],p[1],p[2]);}
 Ogre::Quaternion quat(const float* q){Ogre::Quaternion r(q[3],q[0],q[1],q[2]);r.normalise();return r;}
 bool finite(const Ogre::Vector3& v){return _finite(v.x)&&_finite(v.y)&&_finite(v.z);}
 bool poseValid(const OkvrPose& p) {
-    if(!finite(vec(p.position))) return false;float n=0;for(unsigned i=0;i<4;++i){if(!_finite(p.orientation[i]))return false;n+=p.orientation[i]*p.orientation[i];}return n>.9f&&n<1.1f;
+    return gameplayPoseValid(p);
 }
 void stopMovement() {
     if(moving) {Character* c=owner.getCharacter();if(c&&!c->isDestroyed()&&c->getMovement()) {
         CharMovement* movement=c->getMovement();
         if(movement->movementMode==MOVE_DIRECTION) {movement->setDirectMovement(Ogre::Vector3::ZERO,0);movement->setMovementMode(savedMovementMode);}
     }}
-    moving=false;
+    if(moving && note)note("VR locomotion stopped; native movement mode restored");moving=false;
 }
 void stopRanged() {
-    if(ownsRangedMode) {Character* self=owner.getCharacter();if(self && !self->isDestroyed() && self->rangedCombat)self->rangedCombat->end();}
+    if(ownsRangedMode) {Character* self=owner.getCharacter();if(self && !self->isDestroyed() && self->rangedCombat) {
+        GunClass* gun=self->rangedCombat->getGun();if(!gun || !gun->isTurret())self->rangedCombat->end();
+    }}
     ownsRangedMode=false;nextShot=0;
 }
 Character* traceContact(Character* self,const Ogre::Vector3& start,const Ogre::Vector3& finish,float radius) {
@@ -193,6 +375,7 @@ void melee(Character* self,const Ogre::Vector3& from,const Ogre::Vector3& to,con
     const float deadTime=stats->calculateDeadTime(hit==HIT_SWORD?CharStats::ATTACK_WAS_BLOCKED:CharStats::ATTACK_HIT);
     nextStrike=GetTickCount64()+ULONGLONG(std::max(.15f,std::min(2.f,_finite(deadTime)?deadTime:.4f))*1000);
     previousValid=false;if(pulse) pulse(1,.65f,.035f);
+    if(note)note("VR melee contact accepted by native damage path");
 }
 }
 bool initializeGameplay(void (*haptic)(uint32_t,float,float),void (*logger)(const char*)) {
@@ -203,9 +386,22 @@ bool initializeGameplay(void (*haptic)(uint32_t,float,float),void (*logger)(cons
     if(!rangedOriginal && KenshiLib::AddHook(KenshiLib::GetRealAddress(&RangedCombatClass::updateT),rangedHook,&rangedOriginal)!=KenshiLib::SUCCESS) return false;
     if(!sheatheOriginal && KenshiLib::AddHook(KenshiLib::GetRealAddress(&CharacterHuman::_NV_sheatheWeapon),sheatheHook,&sheatheOriginal)!=KenshiLib::SUCCESS)return false;
     if(!unequipOriginal && KenshiLib::AddHook(KenshiLib::GetRealAddress(&CharacterHuman::_NV_unequipItem),unequipHook,&unequipOriginal)!=KenshiLib::SUCCESS)return false;
+    char audit[8]={};
+    if(GetEnvironmentVariableA("OKVR_TURRET_AUDIT",audit,sizeof(audit))==1 && audit[0]=='1') {
+        // These nonvirtual public methods have exported KenshiLib trampolines.
+        // GetRealAddress explicitly does not support virtual member pointers.
+        const intptr_t address=KenshiLib::GetRealAddress(&TurretBuilding::aimAt);
+        const intptr_t gunAddress=KenshiLib::GetRealAddress(&GunClassTurret::_NV_aimAt);
+        if(!logger || !address || !gunAddress || (!turretAimOriginal && KenshiLib::AddHook(address,turretAimHook,&turretAimOriginal)!=KenshiLib::SUCCESS) || (!turretGunAimOriginal && KenshiLib::AddHook(gunAddress,turretGunAimHook,&turretGunAimOriginal)!=KenshiLib::SUCCESS)) {
+            if(note)note("Turret audit failed: native building/gun aim hooks or logger unavailable; requested audit initialization failed");return false;
+        }
+        turretAuditEnabled=true;
+        turretAudit.records=1; // Include the armed diagnostic in the total cap.
+        if(note)note("Turret audit armed: waiting for two matching selected mounted-operator updates; one 30-second window, at most 160 observation records; native behavior unchanged");
+    }
     return true;
 }
-void disableGameplay(){AcquireSRWLockExclusive(&controlLock);controlUntil=0;ReleaseSRWLockExclusive(&controlLock);}
+void disableGameplay(){AcquireSRWLockExclusive(&controlLock);controlState.cancel();ReleaseSRWLockExclusive(&controlLock);}
 void requestGameplayCancel(bool preserveDrawIntent){disableGameplay();if(!preserveDrawIntent)drawIntent(0,0);AcquireSRWLockExclusive(&inputLock);actionCancel=true;actionCount=0;ReleaseSRWLockExclusive(&inputLock);}
 void submitGameplay(const OkvrFrameInput& input,const OkvrGameState& state) {
     if(!input.active || !input.focused){requestGameplayCancel();return;}
@@ -219,21 +415,28 @@ void submitGameplay(const OkvrFrameInput& input,const OkvrGameState& state) {
     ActionPacket& packet=actionPackets[actionCount++];packet.input=input;packet.state=state;packet.submitted=GetTickCount64();
     ReleaseSRWLockExclusive(&inputLock);
 }
-void cancelGameplay(){disableGameplay();stopMovement();stopRanged();wasActive=false;triggerHeld=false;interactHeld=false;weaponButtonHeld=false;armed=false;previousValid=false;previousTime=0;previousFrame=0;}
+void cancelGameplay(){disableGameplay();stopMovement();stopRanged();wasActive=false;triggerButton.reset();interactButton.reset();weaponButton.reset();previousValid=false;previousTime=0;previousFrame=0;}
 void updateGameplay(const OkvrFrameInput& input,const OkvrGameState& state,Character* self) {
-    const bool blocked=state.loading||state.uiCaptured||state.uiModal||state.uiDialogue||state.uiCharacterEditor||input.uiInteractionActive;
-    const bool active=input.active&&input.focused&&input.worldTrackingValid&&!blocked&&self&&!self->isDestroyed()&&self->isPlayerCharacter()&&!self->isDead()&&!self->isUnconcious()&&poseValid(input.worldTrackingOrigin)&&poseValid(input.head);
+    const bool blocked=gameplayActionsBlocked(state,input,ou && ou->isPaused());
+    const bool selected=self && ou && ou->player && sameHandle(ou->player->selectedCharacter,self->getHandle());
+    const bool active=input.active&&input.focused&&input.worldTrackingValid&&!blocked&&selected&&!self->isDestroyed()&&self->isPlayerCharacter()&&!self->isDead()&&!self->isUnconcious()&&poseValid(input.worldTrackingOrigin)&&poseValid(input.head);
     if(!active || !sameKey(input.rigCharacterKey,self->getHandle()) || !_finite(input.unitsPerMeter)||input.unitsPerMeter<.01f || input.unitsPerMeter>1000) {cancelGameplay();return;}
     if(previousFrame && input.frameId<=previousFrame) return;
     const bool same=wasActive && sameHandle(owner,self->getHandle());
     if(!same) {cancelGameplay();owner=self->getHandle();}
-    AcquireSRWLockExclusive(&controlLock);controlOwner=input.rigCharacterKey;controlUntil=GetTickCount64()+200;ReleaseSRWLockExclusive(&controlLock);
+    AcquireSRWLockExclusive(&controlLock);controlOwner=input.rigCharacterKey;controlState.beginInput(GetTickCount64());ReleaseSRWLockExclusive(&controlLock);
     const auto& rightInput=input.hands[1];
+    const bool rightTracked=rightInput.tracked && poseValid(rightInput.grip);
+    const bool rightAimTracked=rightTracked && rightInput.aimTracked && poseValid(rightInput.aim);
+    const bool triggerValid=_finite(rightInput.trigger) && rightInput.trigger>=0 && rightInput.trigger<=1;
     const bool trigger=rightInput.select||rightInput.trigger>.65f;
-    const bool triggerEdge=same&&trigger&&!triggerHeld;triggerHeld=trigger;wasActive=true;previousFrame=input.frameId;
-    const bool weaponButton=rightInput.secondary!=0;
-    const bool weaponEdge=same && weaponButton && !weaponButtonHeld;weaponButtonHeld=weaponButton;
-    if(weaponEdge && rightInput.tracked) {
+    bool triggerEdge=triggerButton.update(rightAimTracked && triggerValid,trigger);
+    const bool interactEdge=interactButton.update(rightAimTracked,rightInput.primary!=0);
+    const bool weaponEdge=weaponButton.update(rightTracked,rightInput.secondary!=0);
+    wasActive=true;previousFrame=input.frameId;
+    GunClass* nativeGun=self->rangedCombat?self->rangedCombat->getGun():0;
+    const bool mountedTurret=nativeGun && nativeGun->isTurret();
+    if(weaponEdge && !mountedTurret) {
         previousValid=false;stopRanged();
         if(self->getCurrentWeapon()) {
             drawIntent(0,0);self->sheatheWeapon();if(note)note("VR weapon command: native sheathe");
@@ -256,8 +459,7 @@ void updateGameplay(const OkvrFrameInput& input,const OkvrGameState& state,Chara
         }
     }
     const float units=input.unitsPerMeter;const auto origin=vec(input.worldTrackingOrigin.position);const auto rotation=quat(input.worldTrackingOrigin.orientation);
-    const bool interact=rightInput.primary!=0,interactEdge=same && interact && !interactHeld;interactHeld=interact;
-    if(interactEdge && rightInput.aimTracked && poseValid(rightInput.aim) && ou && ou->player) {
+    if(interactEdge && ou && ou->player) {
         const Ogre::Vector3 start=origin+rotation*(vec(rightInput.aim.position)*units);
         const Ogre::Vector3 motion=rotation*quat(rightInput.aim.orientation)*Ogre::Vector3(0,0,-30.f*units);
         physHit hit(false,true,start.y);UtilityT::trace(hit,start,motion,0xffffffffu);
@@ -272,34 +474,55 @@ void updateGameplay(const OkvrFrameInput& input,const OkvrGameState& state,Chara
                     const hand& h=target->getHandle();const OkvrObjectKey key={unsigned(h.type),h.container,h.containerSerial,h.index,h.serial};
                     requestWorldContext(key,input.width,input.height);
                 }
-                stopMovement();previousValid=false;if(pulse)pulse(1,.25f,.025f);return;
+                clearCombatControl();stopMovement();previousValid=false;if(pulse)pulse(1,.25f,.025f);return;
             }
         }
         if(pulse)pulse(1,.1f,.015f);
     }
-    float sx=input.hands[0].stickX,sy=input.hands[0].stickY;
-    if(!input.hands[0].tracked || !_finite(sx)||!_finite(sy)) sx=sy=0;
-    const float magnitude=std::sqrt(sx*sx+sy*sy);
-    if(magnitude>.2f && self->getMovement()) {
-        const Ogre::Quaternion head=rotation*quat(input.head.orientation);
-        Ogre::Vector3 direction=head*Ogre::Vector3(sx,0,-sy);direction.y=0;
+    if(mountedTurret) {
+        // Native context orders own mounting/dismounting. Direct movement or
+        // personal-weapon commands must not displace an operating character.
+        clearCombatControl();stopMovement();previousValid=false;return;
+    }
+    GameplayMoveIntent move;
+    if(input.hands[0].tracked && poseValid(input.hands[0].grip) && gameplayMoveIntent(input.head,input.hands[0].stickX,input.hands[0].stickY,move) && self->getMovement()) {
+        Ogre::Vector3 direction=rotation*Ogre::Vector3(move.x,0,move.z);direction.y=0;
         if(direction.normalise()>.001f) {
             const float maximum=self->getStats()?self->getStats()->getMaxRunSpeed():0;
-            const float speed=std::max(0.f,maximum)*std::min(1.f,(magnitude-.2f)/.8f)*(input.hands[0].stickClick?1.f:.55f);
+            const float speed=(_finite(maximum)?std::max(0.f,maximum):0)*move.amount*(input.hands[0].stickClick?1.f:.55f);
             CharMovement* movement=self->getMovement();if(!moving)savedMovementMode=movement->movementMode;
             // Native d is velocity; limit is squared maximum travel. The game
             // takes sqrt(limit), then bounds velocity*time by that distance.
-            const float travel=speed*.2f;movement->setDirectMovement(direction*speed,travel*travel);moving=true;
+            const float travel=speed*.2f;movement->setDirectMovement(direction*speed,travel*travel);
+            if(!moving && note)note("VR locomotion started through native collision movement");moving=true;
         } else stopMovement();
     } else stopMovement();
     Weapon* weapon=self->getCurrentWeapon();const bool itemChanged=weapon?!sameHandle(item,weapon->getHandle()):item.isValid();
-    if(itemChanged) {stopRanged();item=weapon?weapon->getHandle():hand();previousValid=false;nextStrike=0;}
-    if(weapon && (!input.heldWeaponValid || !sameKey(input.heldWeaponKey,weapon->getHandle()) || !poseValid(input.heldWeaponWorld))) {previousValid=false;return;}
+    if(itemChanged) {stopRanged();item=weapon?weapon->getHandle():hand();previousValid=false;nextStrike=0;triggerButton.reset();triggerEdge=false;}
+    const bool weaponValid=!weapon || (input.heldWeaponValid && sameKey(input.heldWeaponKey,weapon->getHandle()) && poseValid(input.heldWeaponWorld));
+    const bool crossbow=weapon && weapon->isCrossbow();
+    GunClass* gun=crossbow?weapon->isCrossbow()->gunClass:0;
+    RangedCombatClass* ranged=self->rangedCombat;
+    Ogre::Vector3 start=Ogre::Vector3::ZERO,end=Ogre::Vector3::ZERO;
+    bool meleeValid=!weapon || input.meleeShapeValid;
+    if(!crossbow && weaponValid && meleeValid && rightTracked) {
+        if(weapon){start=vec(input.meleeStart);end=vec(input.meleeEnd);}
+        else start=end=origin+rotation*(vec(rightInput.grip.position)*units);
+        meleeValid=finite(start) && finite(end);
+    }
+    GameplayCombatInput combatInput;
+    combatInput.handTracked=rightTracked;combatInput.weaponValid=weaponValid;combatInput.crossbow=crossbow;
+    combatInput.crossbowAvailable=gun && !gun->isTurret() && ranged && rightAimTracked && triggerValid;
+    combatInput.meleeValid=meleeValid;combatInput.squeeze=rightInput.squeeze;
+    bool armEdge=false;
+    AcquireSRWLockExclusive(&controlLock);const GameplayCombatMode combatMode=controlState.updateCombat(combatInput,itemChanged,armEdge);ReleaseSRWLockExclusive(&controlLock);
+    if(armEdge && pulse)pulse(1,.18f,.018f);
+    // Updating the gate before early returns makes invalid published weapon
+    // poses release armed melee and require neutral after tracking recovers.
+    if(!weaponValid) {previousValid=false;triggerButton.reset();stopRanged();return;}
     if(weapon && weapon->isCrossbow()) {
         previousValid=false;
-        GunClass* gun=weapon->isCrossbow()->gunClass;
-        RangedCombatClass* ranged=self->rangedCombat;
-        if(!gun||!ranged||!rightInput.aimTracked||!poseValid(rightInput.aim)) return;
+        if(combatMode!=GAMEPLAY_COMBAT_CROSSBOW) {triggerButton.reset();stopRanged();return;}
         if(!ranged->isInRangedCombatMode()){ranged->setup(0,STAT_CROSSBOWS);ownsRangedMode=true;}
         ranged->updateNeededMsg=true;
         const auto start=origin+rotation*(vec(rightInput.aim.position)*units);
@@ -319,25 +542,26 @@ void updateGameplay(const OkvrFrameInput& input,const OkvrGameState& state,Chara
         }
         return;
     }
-    const bool armNow=rightInput.tracked&&poseValid(rightInput.grip)&&rightInput.squeeze>.6f;
-    if(armNow&&!armed&&pulse) pulse(1,.18f,.018f);armed=armNow;
-    if(!armed) {previousValid=false;previousTime=input.predictedTime;return;}
-    Ogre::Vector3 start,end;
-    if(weapon) {
-        if(!input.meleeShapeValid) {previousValid=false;return;}
-        start=vec(input.meleeStart);end=vec(input.meleeEnd);
-    } else {start=end=origin+rotation*(vec(rightInput.grip.position)*units);}
-    if(!finite(start)||!finite(end)){previousValid=false;return;}
+    if(combatMode!=GAMEPLAY_COMBAT_MELEE) {previousValid=false;previousTime=input.predictedTime;return;}
     const float dt=previousTime && input.predictedTime>previousTime?float(input.predictedTime-previousTime)*1e-9f:0;
-    if(previousValid&&dt>.001f&&dt<.1f&&GetTickCount64()>=nextStrike) {
-        const auto a=start-previousStart,b=end-previousEnd;const float displacement=std::max(a.length(),b.length())/units;
-        if(displacement<1.5f && displacement/dt>.8f) {
+    if(previousValid && GetTickCount64()>=nextStrike) {
+        // Rebase the old hand geometry into the current tracking origin.
+        // Walking or snap turning with a motionless controller is not a swing.
+        float rebasedStart[3],rebasedEnd[3];
+        if(!gameplayRebasePoint(previousStart.ptr(),previousTrackingOrigin,input.worldTrackingOrigin,rebasedStart) || !gameplayRebasePoint(previousEnd.ptr(),previousTrackingOrigin,input.worldTrackingOrigin,rebasedEnd)) {previousValid=false;return;}
+        const Ogre::Vector3 oldStart=vec(rebasedStart),oldEnd=vec(rebasedEnd);
+        const Ogre::Vector3 a=start-oldStart,b=end-oldEnd;
+        const float displacement=std::max(a.length(),b.length())/units;
+        if(gameplaySwingEligible(displacement,dt)) {
             const ULONGLONG before=nextStrike;
-            melee(self,previousStart,start,a,units);
-            if(nextStrike==before) melee(self,previousEnd,end,b,units);
-            if(nextStrike==before && weapon) melee(self,(previousStart+previousEnd)*.5f,(start+end)*.5f,(a+b)*.5f,units);
+            const unsigned samples=weapon?gameplaySweepSamples(std::max((oldEnd-oldStart).length(),(end-start).length())/units):1;
+            for(unsigned i=0;i<samples && nextStrike==before;++i) {
+                const float t=samples>1?float(i)/float(samples-1):0;
+                const Ogre::Vector3 from=oldStart+(oldEnd-oldStart)*t,to=start+(end-start)*t;
+                melee(self,from,to,to-from,units);
+            }
         }
     }
-    previousStart=start;previousEnd=end;previousTime=input.predictedTime;previousValid=true;
+    previousStart=start;previousEnd=end;previousTrackingOrigin=input.worldTrackingOrigin;previousTime=input.predictedTime;previousValid=true;
 }
 }

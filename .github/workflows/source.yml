@@ -16,6 +16,7 @@ jobs:
           persist-credentials: false
       - run: python3 tools/source_policy.py --history
       - run: python3 tests/source_policy_tests.py
+      - run: python3 tests/capture_motion_tests.py
       - run: python3 tools/package_source.py dist/OpenKenshiVR-source.zip
   windows:
     runs-on: windows-2022
@@ -28,3 +29,7 @@ jobs:
         env:
           OKVR_TEST_WARP: '1'
         run: ./scripts/build.ps1
+      - name: Verify source archives and isolated Windows launch workflows
+        run: python tests/source_policy_tests.py
+      - name: Verify motion recorder lineage and failure recovery
+        run: python tests/capture_motion_tests.py

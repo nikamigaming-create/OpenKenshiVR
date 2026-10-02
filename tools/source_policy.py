@@ -30,8 +30,12 @@ def git(*args):
 
 
 def allowed_path(name):
-    parts = PurePosixPath(name).parts
-    if not parts or name.startswith('/') or '\\' in name or ':' in name or any(p in {'.', '..', '__pycache__'} for p in parts):
+    if not isinstance(name, str):
+        return False
+    path = PurePosixPath(name)
+    parts = path.parts
+    if (not parts or name != path.as_posix() or name.startswith('/') or '\\' in name
+            or ':' in name or '\0' in name or any(p in {'..', '__pycache__'} for p in parts)):
         return False
     if name in TOP_FILES or name == '.github/workflows/source.yml':
         return True
@@ -84,6 +88,32 @@ def audit_files(files, require_spdx=True):
             raise ValueError('Missing release notice: ' + required)
 
 
+def archive_manifest(data):
+    try:
+        manifest = json.loads(data.decode('utf-8-sig'))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ValueError('Invalid source manifest JSON') from exc
+    if not isinstance(manifest, dict) or not isinstance(manifest.get('files'), list):
+        raise ValueError('Invalid source manifest inventory')
+    revision = manifest.get('gitCommit')
+    if not isinstance(revision, str) or not re.fullmatch(r'[0-9a-f]{40}', revision):
+        raise ValueError('Invalid source revision')
+    expected = {}
+    for entry in manifest['files']:
+        if not isinstance(entry, dict) or not allowed_path(entry.get('path')):
+            raise ValueError('Invalid source manifest path')
+        name = entry['path']
+        size = entry.get('bytes')
+        digest = entry.get('sha256')
+        if (type(size) is not int or not 0 <= size <= LIMIT or not isinstance(digest, str)
+                or not re.fullmatch(r'[0-9a-f]{64}', digest)):
+            raise ValueError('Invalid source manifest size or hash: ' + name)
+        if name in expected:
+            raise ValueError('Duplicate source manifest entry: ' + name)
+        expected[name] = entry
+    return revision, expected
+
+
 def audit_archive(path):
     with zipfile.ZipFile(path) as archive:
         names = archive.namelist()
@@ -91,20 +121,22 @@ def audit_archive(path):
             raise ValueError('Duplicate archive entries')
         files = {}
         for entry in archive.infolist():
-            if entry.file_size > LIMIT or (entry.external_attr >> 16) & 0o170000 == 0o120000:
+            if entry.file_size > LIMIT or (entry.external_attr >> 16) & 0o170000 not in {0, 0o100000}:
                 raise ValueError('Oversized or linked archive entry: ' + entry.filename)
+            if entry.filename != 'SOURCE-MANIFEST.json' and not allowed_path(entry.filename):
+                raise ValueError('Unapproved source path: ' + entry.filename)
+            if entry.flag_bits & 1:
+                raise ValueError('Encrypted source archive entry: ' + entry.filename)
             files[entry.filename] = archive.read(entry)
-    manifest = json.loads(files.pop('SOURCE-MANIFEST.json'))
+    if 'SOURCE-MANIFEST.json' not in files:
+        raise ValueError('Missing source manifest')
+    revision, expected = archive_manifest(files.pop('SOURCE-MANIFEST.json'))
     audit_files(files)
-    expected = {entry['path']: entry for entry in manifest['files']}
-    if len(expected) != len(manifest['files']) or set(expected) != set(files):
+    if set(expected) != set(files):
         raise ValueError('Archive inventory differs from its manifest')
     for name, data in files.items():
         if expected[name]['sha256'] != hashlib.sha256(data).hexdigest() or expected[name]['bytes'] != len(data):
             raise ValueError('Archive hash or size mismatch: ' + name)
-    revision = manifest['gitCommit']
-    if not re.fullmatch(r'[0-9a-f]{40}', revision):
-        raise ValueError('Invalid source revision')
     if files != tracked_files(revision):
         raise ValueError('Archive does not match its recorded Git commit')
     return len(files)
@@ -131,5 +163,6 @@ def main():
 if __name__ == '__main__':
     try:
         main()
-    except (ValueError, KeyError, subprocess.CalledProcessError, zipfile.BadZipFile) as error:
+    except (ValueError, KeyError, OSError, subprocess.CalledProcessError, zipfile.BadZipFile,
+            NotImplementedError) as error:
         raise SystemExit('Source audit failed: ' + str(error))

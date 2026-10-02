@@ -16,8 +16,20 @@ struct UiSurface {
 };
 inline unsigned uiWidth(const UiSurface& s){return s.cropWidth?s.cropWidth:s.widthPixels;}
 inline unsigned uiHeight(const UiSurface& s){return s.cropHeight?s.cropHeight:s.heightPixels;}
+inline bool uiPoseValid(Pose p) {
+    const auto q=p.orientation;
+    const float norm=q.x*q.x+q.y*q.y+q.z*q.z+q.w*q.w;
+    return std::isfinite(p.position.x)&&std::isfinite(p.position.y)&&std::isfinite(p.position.z)&&std::isfinite(norm)&&std::abs(norm-1)<.002f;
+}
+inline bool uiSurfaceValid(const UiSurface& s) {
+    return s.visible && uiPoseValid(s.pose)
+        && s.widthPixels>0 && s.heightPixels>0 && s.widthPixels<=32768 && s.heightPixels<=32768
+        && s.cropX<s.widthPixels && s.cropY<s.heightPixels
+        && uiWidth(s)<=s.widthPixels-s.cropX && uiHeight(s)<=s.heightPixels-s.cropY
+        && std::isfinite(s.widthMeters) && std::isfinite(s.heightMeters) && s.widthMeters>0 && s.heightMeters>0;
+}
 inline float uiHit(const UiSurface& surface,Pose aim) {
-    if(!surface.visible || surface.widthMeters<=0 || surface.heightMeters<=0)return -1;
+    if(!uiSurfaceValid(surface) || !uiPoseValid(aim))return -1;
     auto rotation=conjugate(surface.pose.orientation);
     auto origin=rotate(rotation,aim.position-surface.pose.position);
     auto direction=rotate(rotation,rotate(aim.orientation,{0,0,-1}));
@@ -31,6 +43,10 @@ struct UiPointerInput {
     bool active{},focused{},tracked{};
     uint32_t buttons{}; // Bit zero left, bit one right; physical action state.
     float scroll{},seconds{};
+    // A controller handoff uses that controller's preceding physical sample.
+    // A fresh press then works immediately without replaying an old held action.
+    uint32_t previousButtons{};
+    bool handoff{};
 };
 enum class UiEventKind { Move,Down,Up,Scroll };
 struct UiEvent {UiEventKind kind;int x{},y{},value{};};
@@ -46,14 +62,13 @@ public:
         UiPointerResult out;
         auto emit=[&](UiEventKind kind,int value=0) {out.events.push_back({kind,x_,y_,value});};
         const uint32_t buttons=input.buttons&3;
-        const bool enabled=input.active && input.focused && input.tracked && surface.visible && valid(input.aim) && valid(surface.pose)
-            && surface.widthPixels>0 && surface.heightPixels>0 && surface.widthPixels<=32768 && surface.heightPixels<=32768
-            && std::isfinite(surface.widthMeters) && std::isfinite(surface.heightMeters) && surface.widthMeters>0 && surface.heightMeters>0;
+        const bool enabled=input.active && input.focused && input.tracked && uiSurfaceValid(surface) && uiPoseValid(input.aim);
         // Never replay a held trigger on activation, focus recovery, or a new panel.
         const uint64_t group=surface.interactionGroup?surface.interactionGroup:surface.id;
-        if(!enabled || !enabled_ || group!=surface_) {
+        const bool handoff=input.handoff && group==surface_;
+        if(!enabled || !enabled_ || group!=surface_ || handoff) {
             for(unsigned button=0;button<2;++button) if(held_&(1u<<button)) emit(UiEventKind::Up,button);
-            held_=0;previous_=buttons;scrollRemainder_=0;
+            held_=0;previous_=handoff && enabled?input.previousButtons&3:buttons;scrollRemainder_=0;
         }
         bool intersects=false,inside=false;
         if(enabled) {
@@ -93,11 +108,6 @@ public:
         out.hover=inside;out.captured=held_!=0;out.held=held_;out.x=x_;out.y=y_;return out;
     }
 private:
-    static bool valid(Pose p) {
-        const auto q=p.orientation;
-        const float norm=q.x*q.x+q.y*q.y+q.z*q.z+q.w*q.w;
-        return std::isfinite(p.position.x)&&std::isfinite(p.position.y)&&std::isfinite(p.position.z)&&std::isfinite(norm)&&std::abs(norm-1)<.002f;
-    }
     uint64_t surface_{};
     uint32_t previous_{},held_{};
     int x_{},y_{};

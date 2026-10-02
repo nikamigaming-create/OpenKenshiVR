@@ -17,12 +17,13 @@
 #include <ogre/OgrePass.h>
 #include <ogre/OgreHardwareBufferManager.h>
 #include "rig_visibility.hpp"
+#include "rig_visibility_math.hpp"
 namespace okvr_game {
 namespace {
 void (*note)(const char*)=0;
 Ogre::HardwareIndexBuffer::IndexType (*indexType)(const Ogre::HardwareIndexBuffer*)=0;
 size_t (*indexCount)(const Ogre::HardwareIndexBuffer*)=0;
-struct Source {Ogre::MeshPtr mesh;std::vector<unsigned short> limbs;};
+struct Source {Ogre::MeshPtr mesh;std::vector<unsigned short> visibleBones;};
 struct Filter {
     Ogre::MeshPtr mesh;
     Ogre::HardwareIndexBufferSharedPtr original;
@@ -66,7 +67,7 @@ void buildFilter(const Source& source,Ogre::SubMesh* mesh,const Ogre::RenderOper
         if(++assignmentCount>visible.size()*16 || a.vertexIndex>=visible.size() || !_finite(a.weight) || a.weight<0)
             throw std::runtime_error("Unsupported native bone assignments");
         total[a.vertexIndex]+=a.weight;
-        if(std::find(source.limbs.begin(),source.limbs.end(),a.boneIndex)!=source.limbs.end())visible[a.vertexIndex]+=a.weight;
+        if(std::find(source.visibleBones.begin(),source.visibleBones.end(),a.boneIndex)!=source.visibleBones.end())visible[a.vertexIndex]+=a.weight;
     }
     if(!assignmentCount)throw std::runtime_error("Native mesh has no retained bone assignments");
     std::vector<unsigned> indices(original.indexCount);
@@ -80,15 +81,15 @@ void buildFilter(const Source& source,Ogre::SubMesh* mesh,const Ogre::RenderOper
     } else throw std::runtime_error("Unsupported native index format");
     std::vector<unsigned> kept;kept.reserve(indices.size());
     for(size_t i=0;i<indices.size();i+=3) {
-        bool limb=true;
+        bool visibleTriangle=true;
         for(unsigned j=0;j<3;++j) {
             const size_t vertex=firstVertex+indices[i+j];
             if(vertex>=visible.size() || total[vertex]<=0)throw std::runtime_error("Native index has no skin assignment");
-            // All corners must belong to a limb. Keeping crossing triangles
-            // can leave long torso-to-shoulder wedges inside the camera.
-            if(visible[vertex]<total[vertex]*.9999f)limb=false;
+            // Exclude head-blended corners without cutting the shoulder,
+            // torso or pelvis bridges out of the owned body/clothing mesh.
+            if(!eyeSkinCornerVisible(visible[vertex],total[vertex]))visibleTriangle=false;
         }
-        if(limb)kept.insert(kept.end(),indices.begin()+i,indices.begin()+i+3);
+        if(visibleTriangle)kept.insert(kept.end(),indices.begin()+i,indices.begin()+i+3);
     }
     result.mesh=source.mesh;result.original=original.indexBuffer;
     result.indices=new Ogre::IndexData();result.indices->indexStart=0;result.indices->indexCount=kept.size();
@@ -114,9 +115,9 @@ void clearRigVisibility() {
     filters.clear();
 }
 void resetRigVisibilityFrame(bool active) {sources.clear();current=0;drawStack.clear();enabled=active;}
-void addRigVisibility(Ogre::Entity* entity,const std::vector<unsigned short>& limbs) {
+void addRigVisibility(Ogre::Entity* entity,const std::vector<unsigned short>& visibleBones) {
     if(!enabled)return;
-    Source source;source.mesh=entity->getMesh();source.limbs=limbs;
+    Source source;source.mesh=entity->getMesh();source.visibleBones=visibleBones;
     for(size_t i=0;i<entity->getNumSubEntities();++i)sources[entity->getSubEntity(i)]=source;
 }
 unsigned beginRigVisibility(Ogre::Renderable* renderable,const Ogre::Pass* pass,bool eyeView) {

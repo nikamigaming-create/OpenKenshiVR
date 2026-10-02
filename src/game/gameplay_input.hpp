@@ -1,0 +1,153 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+#include <cmath>
+#include <limits>
+#include "okvr/game_bridge.h"
+
+namespace okvr_game {
+
+inline bool gameplayFinite(float value) {
+    return value==value && value<=std::numeric_limits<float>::max() && value>=-std::numeric_limits<float>::max();
+}
+
+inline bool gameplayPoseValid(const OkvrPose& pose) {
+    float norm=0;
+    for(unsigned i=0;i<3;++i) if(!gameplayFinite(pose.position[i])) return false;
+    for(unsigned i=0;i<4;++i) {
+        if(!gameplayFinite(pose.orientation[i]) || std::abs(pose.orientation[i])>1.001f) return false;
+        norm+=pose.orientation[i]*pose.orientation[i];
+    }
+    return norm>.9f && norm<1.1f;
+}
+
+// The UI-to-simulation queue can predate a native pause transition. Its UI
+// status snapshot also does not publish gamePaused, so the native consumer
+// must supply the current world pause state before accepting any action.
+inline bool gameplayActionsBlocked(const OkvrGameState& state,const OkvrFrameInput& input,bool nativePaused) {
+    return nativePaused || state.gamePaused || state.loading || state.uiCaptured || state.uiModal
+        || state.uiDialogue || state.uiCharacterEditor || input.uiInteractionActive;
+}
+
+// Tracking, UI and selection transitions require a neutral sample before a
+// held physical button can become an action in the new control context.
+class GameplayButtonGate {
+    bool ready_,down_;
+public:
+    GameplayButtonGate():ready_(false),down_(true) {}
+    void reset(){ready_=false;down_=true;}
+    bool update(bool enabled,bool down) {
+        if(!enabled){reset();return false;}
+        if(!down){ready_=true;down_=false;return false;}
+        const bool edge=ready_ && !down_;down_=true;return edge;
+    }
+    bool held() const {return ready_ && down_;}
+};
+
+enum GameplayCombatMode {GAMEPLAY_COMBAT_NATIVE,GAMEPLAY_COMBAT_MELEE,GAMEPLAY_COMBAT_CROSSBOW};
+enum {GAMEPLAY_INPUT_TIMEOUT_MS=200};
+
+// These facts come from the current native weapon and the matching published
+// rig. A missing weapon is valid for fists; a drawn weapon needs its rig pose.
+struct GameplayCombatInput {
+    bool handTracked,weaponValid,crossbow,crossbowAvailable,meleeValid;
+    float squeeze;
+    GameplayCombatInput():handTracked(false),weaponValid(false),crossbow(false),crossbowAvailable(false),meleeValid(false),squeeze(0) {}
+};
+
+// Fresh selected-character input owns the movement watchdog. Combat is a
+// separate, deliberate lease: idle packets must leave native AI untouched.
+// All runtime reads and writes of this state use the gameplay control lock.
+class GameplayControlState {
+    uint64_t until_;
+    GameplayCombatMode combat_;
+    GameplayButtonGate grip_;
+public:
+    GameplayControlState():until_(0),combat_(GAMEPLAY_COMBAT_NATIVE) {}
+    bool fresh(uint64_t now) const {return now<until_;}
+    bool manualCombat(uint64_t now) const {return fresh(now) && combat_!=GAMEPLAY_COMBAT_NATIVE;}
+    GameplayCombatMode combatMode(uint64_t now) const {return fresh(now)?combat_:GAMEPLAY_COMBAT_NATIVE;}
+    void clearCombat(){combat_=GAMEPLAY_COMBAT_NATIVE;grip_.reset();}
+    void cancel(){until_=0;clearCombat();}
+    void beginInput(uint64_t now) {
+        if(!fresh(now))grip_.reset();
+        until_=now+GAMEPLAY_INPUT_TIMEOUT_MS;combat_=GAMEPLAY_COMBAT_NATIVE;
+    }
+    GameplayCombatMode updateCombat(const GameplayCombatInput& input,bool weaponChanged,bool& armEdge) {
+        armEdge=false;
+        if(weaponChanged)clearCombat();
+        if(!input.handTracked || !input.weaponValid){clearCombat();return combat_;}
+        if(input.crossbow) {
+            grip_.reset();combat_=input.crossbowAvailable?GAMEPLAY_COMBAT_CROSSBOW:GAMEPLAY_COMBAT_NATIVE;return combat_;
+        }
+        const bool squeezeValid=gameplayFinite(input.squeeze) && input.squeeze>=0 && input.squeeze<=1;
+        armEdge=grip_.update(input.meleeValid && squeezeValid,input.squeeze>.6f);
+        combat_=grip_.held()?GAMEPLAY_COMBAT_MELEE:GAMEPLAY_COMBAT_NATIVE;return combat_;
+    }
+};
+
+struct GameplayMoveIntent {
+    float x,z,amount;
+    GameplayMoveIntent():x(0),z(0),amount(0) {}
+};
+
+// Project the head's forward basis before mixing stick axes. Projecting the
+// already mixed vector made head pitch change the direction of diagonal motion.
+inline bool gameplayMoveIntent(const OkvrPose& head,float sx,float sy,GameplayMoveIntent& intent) {
+    intent=GameplayMoveIntent();
+    if(!gameplayPoseValid(head) || !gameplayFinite(sx) || !gameplayFinite(sy) || std::abs(sx)>1.f || std::abs(sy)>1.f) return false;
+    const float magnitude=std::sqrt(sx*sx+sy*sy);
+    if(magnitude<=.2f) return false;
+    const float x=head.orientation[0],y=head.orientation[1],z=head.orientation[2],w=head.orientation[3];
+    const float norm=x*x+y*y+z*z+w*w;
+    float fx=-2.f*(x*z+w*y)/norm,fz=-(1.f-2.f*(x*x+y*y)/norm);
+    float length=std::sqrt(fx*fx+fz*fz);
+    if(length<.001f) {
+        const float rx=1.f-2.f*(y*y+z*z)/norm,rz=2.f*(x*z-w*y)/norm;
+        fx=rz;fz=-rx;length=std::sqrt(fx*fx+fz*fz);
+    }
+    if(length<.001f) return false;
+    fx/=length;fz/=length;
+    intent.x=-fz*sx+fx*sy;intent.z=fx*sx+fz*sy;
+    length=std::sqrt(intent.x*intent.x+intent.z*intent.z);
+    if(length<.001f) return false;
+    intent.x/=length;intent.z/=length;
+    intent.amount=(magnitude-.2f)/.8f;
+    if(intent.amount>1.f)intent.amount=1.f;
+    return true;
+}
+
+inline bool gameplaySwingEligible(float displacementMeters,float seconds) {
+    return gameplayFinite(displacementMeters) && gameplayFinite(seconds) && seconds>.001f && seconds<.1f
+        && displacementMeters>=0 && displacementMeters<1.5f && displacementMeters/seconds>.8f;
+}
+
+inline void gameplayRotate(const float* q,const float* point,float* rotated) {
+    const float inverseLength=1.f/std::sqrt(q[0]*q[0]+q[1]*q[1]+q[2]*q[2]+q[3]*q[3]);
+    const float x=q[0]*inverseLength,y=q[1]*inverseLength,z=q[2]*inverseLength,w=q[3]*inverseLength;
+    const float tx=2.f*(y*point[2]-z*point[1]),ty=2.f*(z*point[0]-x*point[2]),tz=2.f*(x*point[1]-y*point[0]);
+    rotated[0]=point[0]+w*tx+y*tz-z*ty;
+    rotated[1]=point[1]+w*ty+z*tx-x*tz;
+    rotated[2]=point[2]+w*tz+x*ty-y*tx;
+}
+
+inline bool gameplayRebasePoint(const float* point,const OkvrPose& previous,const OkvrPose& current,float* rebased) {
+    if(!gameplayPoseValid(previous) || !gameplayPoseValid(current)) return false;
+    float relative[3],local[3],world[3],inverse[4];
+    for(unsigned i=0;i<3;++i) {
+        if(!gameplayFinite(point[i]))return false;
+        relative[i]=point[i]-previous.position[i];inverse[i]=-previous.orientation[i];
+    }
+    inverse[3]=previous.orientation[3];gameplayRotate(inverse,relative,local);gameplayRotate(current.orientation,local,world);
+    for(unsigned i=0;i<3;++i) {rebased[i]=current.position[i]+world[i];if(!gameplayFinite(rebased[i]))return false;}
+    return true;
+}
+
+// Cover the entire blade with bounded parallel sweeps. Three fixed samples
+// left large gaps between the hilt, middle and tip of a long weapon.
+inline unsigned gameplaySweepSamples(float bladeMeters) {
+    if(!gameplayFinite(bladeMeters) || bladeMeters<=0) return 1;
+    if(bladeMeters>=2.48f) return 32;
+    return 1+unsigned(std::ceil(bladeMeters/.08f));
+}
+
+}

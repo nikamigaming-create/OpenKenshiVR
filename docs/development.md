@@ -69,6 +69,7 @@ After building both modules, an authorized isolated run can use:
 
 ```powershell
 .\scripts\stage-build.ps1 -Stereo
+.\scripts\check-game-run.ps1 -RuntimeManifest 'PATH\openxr_simulator.json'
 .\scripts\run-game.ps1 -RuntimeManifest 'PATH\openxr_simulator.json' -SkipLauncher -TestSave 'okvr-test-example'
 ```
 
@@ -80,6 +81,45 @@ OpenXR environment overrides apply only to the launched process tree. The plugin
 - `OpenKenshiVR-render-audit.csv`: two startup frames and three initial loaded
   frames with nested scene/quad scopes, target sizes, camera identity, material
   shader names and GPU-program binding observations.
+
+Run Steam and the isolated launcher as the same Windows user and privilege
+level. The prerequisite check detects a stale Steam client registration and
+validates the staged module hashes and selected runtime. It does not certify
+native gameplay. Recover Steam with its normal exit/start procedure when other
+game and VR sessions can be closed; do not patch authentication or registry
+values to hide a connection failure.
+
+For headset testing, select the headset's installed OpenXR runtime normally,
+then launch with explicit system-runtime selection:
+
+```powershell
+.\scripts\check-game-run.ps1 -UseSystemRuntime
+.\scripts\run-game.ps1 -UseSystemRuntime -SkipLauncher -TestSave 'okvr-test-example'
+```
+
+This clears inherited simulator environment overrides in the child process and
+restores the parent afterward; it does not change the system runtime registration.
+`-RigBoneInventory` enables a bounded once-per-character/body skeleton metadata
+log for native grip diagnosis. It is off by default and does not export geometry.
+It also records public posture states, native Head/root height, cached eye height
+and appearance identity for measuring posture and body-replacement camera policy.
+The measured normal standing/stealth transition refreshes the complete native
+head anchor after a bounded observation window, then blends it over 300 ms.
+Same-stance animation does not keep moving that anchor, and the XR reference
+is preserved so physical head movement remains independent. This policy does
+not cover prone/crawling, ragdoll, initial crouched anchoring or same-object
+proportion changes. Use the vanilla `okvr-test-vanilla-20260905` fixture for
+the retained local comparison; `okvr-test-20260904` is an older modded save.
+
+`-RigHandGeometry` is a separate, default-off read-only diagnostic. Its buffer
+math is tested, but native readback is unverified. It does not create hand
+closure, and C++ exception handling does not contain native ABI access faults.
+`-TurretAudit` enables one passive 30-second trace after two matching native
+updates identify the selected, occupied turret. It records at most 160 observations
+of native aim requests, readiness values, firing requests/results and reload
+state. Ownership changes end the trace. It makes no aim, firing or combat-mode
+requests, is off by default and does not establish controller-directed turret
+support. Pair observations with visible native projectiles and reload results.
 
 The audit limits each frame to 8,192 rows; dropped rows are explicitly marked.
 Experimental hooks preserve one original traversal and redirect supported draws;
@@ -93,7 +133,7 @@ installation. This does not verify the renderer-selection dialog in VR.
 Write `local/game-run/captures/capture-request.txt` to request a diagnostic pair.
 The capture runs after a successful `xrEndFrame` and writes
 `pid-P-frame-N-left.bmp`, `pid-P-frame-N-right.bmp`, a matching per-frame JSON,
-and `latest.json`. ABI 9 metadata joins the image, input and game frame IDs,
+and `latest.json`. ABI 10 metadata joins the image, input and game frame IDs,
 predicted XR display time, controller/eye poses, native wrist solve/clamp errors,
 weapon identity, tracking origins and loading/pause state.
 These are actual final eye images. Capture readback can stall a frame; it is not
