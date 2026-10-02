@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 [CmdletBinding()]
-param([string]$RuntimeManifest,[switch]$UseSystemRuntime,[switch]$SkipLauncher,[ValidatePattern('^okvr-test-[A-Za-z0-9_-]+$')][string]$TestSave,[ValidateLength(1,100)][string]$TestStart,[switch]$StockRig,[switch]$RigBoneInventory,[switch]$RigHandGeometry,[switch]$TurretAudit,[switch]$FrameTiming)
+param([string]$RuntimeManifest,[switch]$UseSystemRuntime,[switch]$SkipLauncher,[ValidatePattern('^okvr-test-[A-Za-z0-9_-]+$')][string]$TestSave,[ValidateLength(1,100)][string]$TestStart,[switch]$StockRig,[switch]$RigBoneInventory,[switch]$RigHandGeometry,[switch]$RigHandCurl,[switch]$TurretAudit,[switch]$FrameTiming)
 $ErrorActionPreference='Stop'
 if($TestSave -and $TestStart) { throw 'Choose either -TestSave or -TestStart for one run.' }
 if($RuntimeManifest -and $UseSystemRuntime) { throw 'Choose either -RuntimeManifest or -UseSystemRuntime for one run.' }
@@ -16,6 +16,7 @@ $overrides.OKVR_TEST_START=$null
 $overrides.OKVR_RIG_DIAGNOSTIC_FILE=$null
 $overrides.OKVR_RIG_BONE_INVENTORY=[string][int]$RigBoneInventory.IsPresent
 $overrides.OKVR_RIG_HAND_GEOMETRY=[string][int]$RigHandGeometry.IsPresent
+$overrides.OKVR_RIG_HAND_CURL=[string][int]$RigHandCurl.IsPresent
 $overrides.OKVR_TURRET_AUDIT=[string][int]$TurretAudit.IsPresent
 $overrides.OKVR_FRAME_TIMING=[string][int]$FrameTiming.IsPresent
 $overrides.OKVR_CAPTURE_DIR=Join-Path $run 'captures'

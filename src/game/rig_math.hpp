@@ -2,10 +2,31 @@
 #pragma once
 #include <algorithm>
 #include <cmath>
+#include <vector>
 #include <ogre/OgreVector3.h>
 #include <ogre/OgreQuaternion.h>
 #include <ogre/OgreMatrix4.h>
 namespace okvr_game {
+// Midpoint of the authored eyelid-region bounds, in the final morphed mesh's
+// bind coordinates. Source pose membership identifies the region; no face
+// morph is applied and no fixed metric eye offset is introduced.
+inline bool nativeEyeRegion(const std::vector<Ogre::Vector3>& points,
+                            const std::vector<size_t>& indices,Ogre::Vector3& centre) {
+    if(indices.size()<12 || indices.size()>4096 || points.empty() || points.size()>100000)return false;
+    Ogre::Vector3 low,high;
+    for(size_t i=0;i<indices.size();++i) {
+        if(indices[i]>=points.size())return false;
+        const Ogre::Vector3& point=points[indices[i]];
+        for(unsigned axis=0;axis<3;++axis) {
+            if(!(point[axis]>=-1000000.f && point[axis]<=1000000.f))return false;
+            if(!i)low[axis]=high[axis]=point[axis];
+            else {low[axis]=std::min(low[axis],point[axis]);high[axis]=std::max(high[axis],point[axis]);}
+        }
+    }
+    const Ogre::Vector3 span=high-low;
+    if(!(span.x>0 && span.y>0 && span.z>0 && span.x>span.y && span.x>span.z))return false;
+    centre=(low+high)*.5f;return true;
+}
 // Character handles alone do not identify a replacement native appearance.
 // Keep only opaque identity here; the rig never retains or dereferences old
 // body/appearance/skeleton objects through this baseline record.

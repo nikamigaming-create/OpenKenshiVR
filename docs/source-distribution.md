@@ -20,11 +20,15 @@ game data, saves, extracted shaders, images, videos and raw reverse-engineering
 output are excluded. `tools/source_policy.py` checks all tracked files and can
 check every reachable Git commit. It rejects unapproved paths, links, submodules,
 binary content, oversized files, missing source notices and common credential
-patterns. It does not inspect or upload the ignored local game installation.
+patterns. The default audit reads the Git index, so stage intended source before
+auditing it; an index pass does not cover unstaged edits or new untracked files.
+It does not inspect or upload the ignored local game installation.
 
 The source packager requires committed changes and reads the exact Git blobs.
 It never recursively copies a working directory. Its manifest records the Git
-commit, file sizes and SHA-256 hashes. After writing, the ZIP is checked against
+commit, file sizes and SHA-256 hashes. Nonignored untracked release-source paths
+also block packaging, preventing a new implementation file from being silently
+omitted. After writing, the ZIP is checked against
 both its manifest and that commit. Untracked local files cannot enter the archive.
 
 These checks enforce a distribution boundary; a human provenance review is still
@@ -39,6 +43,17 @@ clearly stated. For a future binary release, provide the exact corresponding
 project and applicable dependency source, build scripts and notices alongside
 the binaries; follow the [GPL's source distribution requirements](https://www.gnu.org/licenses/gpl-3.0.html#section6).
 Do not ship the original game's executable, assets or another mod's binaries.
+
+The local [experimental candidate workflow](experimental-install.md) emits a
+separate binary ZIP plus matching project and dependency source ZIPs. Its
+dependency bundle is an explicit exception to the first-party source archive's
+path policy: it reads exact clean public Git revisions and the verified Boost
+source archive, excludes precompiled libraries and game-fix shader collections,
+and records each retained source hash and upstream provenance. The binary ZIP
+contains only this project's pair, passive INI, instructions, manifest and
+license notices. External game/runtime/SDK/compiler binaries remain excluded.
+The workflow requires a clean-build receipt and preserves experimental status;
+it neither publishes nor establishes physical-headset or broad gameplay acceptance.
 
 The current repository is local. A public repository URL and hosted CI status
 will be added after publication. No hosted build or headset-pass badge is claimed.

@@ -33,6 +33,9 @@
 #include "rig_math.hpp"
 #include "rig_visibility_math.hpp"
 #include "rig_metadata.hpp"
+#include "rig_eye_geometry.hpp"
+#include "rig_grip.hpp"
+#include "rig_grip_policy.hpp"
 #include "identity.hpp"
 namespace okvr_game {
 namespace {
@@ -126,6 +129,7 @@ hand heldItem;
 Ogre::Vector3 savedHeldPosition,savedHeldScale;
 Ogre::Quaternion savedHeldOrientation;
 bool anchored=false;
+bool anchorUsesEyeLandmark=false;
 hand anchorCharacter;
 RigBodyIdentity anchorBodyIdentity,settlingBodyIdentity;
 RigPostureAnchor postureAnchor;
@@ -201,7 +205,8 @@ void inventoryBones(Character* character,Ogre::Entity* body) {
             i,current->getHandle(),name,parentName,current->getName().size()>95?1:0,parent && parent->getName().size()>95?1:0);note(message);
     }
 }
-Ogre::OldNode* nativeAttachment(Ogre::Entity* body,Ogre::Entity* item) {
+Ogre::OldNode* nativeAttachment(Ogre::Entity* body,Ogre::Entity* item,Ogre::OldBone*& owningBone) {
+    owningBone=0;
     // The shipped TagPoint is an OldBone with a model-space transform. Its
     // layout and container differ from the SDK: use verified virtual child
     // accessors and the exported type/getters, never the SDK's tag-point list.
@@ -209,7 +214,12 @@ Ogre::OldNode* nativeAttachment(Ogre::Entity* body,Ogre::Entity* item) {
         Ogre::OldBone* parent=skeleton->getBone(static_cast<unsigned short>(i));
         for(unsigned short j=0;j<parent->numChildren();++j) {
             Ogre::OldNode* child=parent->getChild(j);
-            if(child && *reinterpret_cast<const void* const*>(child)==tagPointVtable && tagChild(child)==item && tagParent(child)==body)return child;
+            if(child && *reinterpret_cast<const void* const*>(child)==tagPointVtable && tagChild(child)==item && tagParent(child)==body) {
+                // This is the owner observed through the verified skeleton
+                // child enumeration. Do not call an additional SDK virtual
+                // parent accessor on the differently laid-out TagPoint.
+                owningBone=parent;return child;
+            }
         }
     }
     return 0;
@@ -272,6 +282,7 @@ void publishBones() {
 bool initializeRig(void (*logger)(const char*)) {
     note=logger;
     initializeRigMetadata(logger);
+    initializeRigGrip(logger);
     char inventory[8]={};const DWORD inventorySize=GetEnvironmentVariableA("OKVR_RIG_BONE_INVENTORY",inventory,sizeof(inventory));
     boneInventory=inventorySize==1 && inventory[0]=='1';inventoryLimitLogged=false;inventoriedBodies.clear();
     char stock[8]={};GetEnvironmentVariableA("OKVR_RIG_STOCK",stock,sizeof(stock));stockRig=stock[0]=='1';diagnosticMode=stockRig?"stock":"tracked";
@@ -285,6 +296,7 @@ bool initializeRig(void (*logger)(const char*)) {
     if(note) note("Stock arm rig and equipped-item attachment callbacks installed");return true;
 }
 void beginRig(const OkvrFrameInput& input,OkvrGameState& output,Character* character,Ogre::Camera* camera) {
+    resetRigGripFrame();
     endRig();
     rigFrame=input.frameId;
     readDiagnosticMode();
@@ -305,6 +317,13 @@ void beginRig(const OkvrFrameInput& input,OkvrGameState& output,Character* chara
     const Ogre::Matrix4 worldBody=bodyWorld.inverseAffine();
     const Ogre::Quaternion bodyRotation=bodyNode->_getDerivedOrientationUpdated();
     const Ogre::Vector3 feet=character->getPosition()-au->render->getSceneRelativeOrigin();
+    Ogre::Vector3 nativeLandmark=head->_getDerivedPosition(),eyeBind;
+    const bool usesEyeLandmark=rigEyeBindLandmark(body,eyeBind);
+    if(usesEyeLandmark) {
+        // The same native skin transform used by rigid Head-weighted vertices
+        // carries the post-morph eye region into the current animated model.
+        Ogre::Matrix4 headSkin;head->_getOffsetTransform(headSkin);nativeLandmark=headSkin*eyeBind;
+    }
     const bool stealth=character->isStealthMode();
     const int nativePosture=character->getProneState()==PS_NORMAL && !character->isRagdoll()
         && stealth==character->isStealthModeOrCrawling() && !output.gamePaused && !output.uiCharacterEditor?(stealth?1:0):-1;
@@ -321,6 +340,9 @@ void beginRig(const OkvrFrameInput& input,OkvrGameState& output,Character* chara
                 localHead.x,localHead.y,localHead.z,liveHead.x,liveHead.y,liveHead.z,feet.x,feet.y,feet.z);note(anatomy);
             sprintf_s(anatomy,"Native rig anatomy: anchored=%u cached-head-from-feet-local=%.5f,%.5f,%.5f full-native-vector=1",
                 anchored?1u:0u,nativeHeadLocal.x/units,nativeHeadLocal.y/units,nativeHeadLocal.z/units);note(anatomy);
+            const Ogre::Vector3 landmarkLocal=character->getOrientation().Inverse()*(bodyWorld*nativeLandmark-feet)/units;
+            sprintf_s(anatomy,"Native rig camera landmark: source=%s local=%.5f,%.5f,%.5f",
+                usesEyeLandmark?"authored-narrow-eyes-final-bind":"head-bone-fallback",landmarkLocal.x,landmarkLocal.y,landmarkLocal.z);note(anatomy);
             for(unsigned side=0;side<2;++side) {
                 Ogre::OldBone* upper=bone(side?"Bip01 R UpperArm":"Bip01 L UpperArm");
                 Ogre::OldBone* forearm=bone(side?"Bip01 R Forearm":"Bip01 L Forearm");
@@ -334,10 +356,11 @@ void beginRig(const OkvrFrameInput& input,OkvrGameState& output,Character* chara
             }
         }
     }
-    if(!anchored || !sameHandle(anchorCharacter,character->getHandle()) || !anchorBodyIdentity.matches(appearance,body,skeleton)) {
+    if(!anchored || !sameHandle(anchorCharacter,character->getHandle()) || !anchorBodyIdentity.matches(appearance,body,skeleton)
+       || anchorUsesEyeLandmark!=usesEyeLandmark) {
         anchored=false;snapTurn.reset();
         clearRigVisibility();
-        const Ogre::Vector3 candidateHead=bodyWorld*head->_getDerivedPosition()-feet;
+        const Ogre::Vector3 candidateHead=bodyWorld*nativeLandmark-feet;
         const float candidate=candidateHead.y;
         if(!_finite(candidateHead.x) || !_finite(candidateHead.z)){skeleton=0;snapTurn.reset();return;}
         if(!_finite(candidate) || candidate<units*.3f || candidate>units*4.f){skeleton=0;snapTurn.reset();return;}
@@ -356,10 +379,11 @@ void beginRig(const OkvrFrameInput& input,OkvrGameState& output,Character* chara
         nativeHeadLocal=character->getOrientation().Inverse()*candidateHead;
         postureAnchor.capture(nativePosture,nativeHeadLocal,now);
         anchorBodyIdentity.assign(appearance,body,skeleton);
+        anchorUsesEyeLandmark=usesEyeLandmark;
         anchored=true;snapTurn.reset();
     }
     const ULONGLONG postureNow=GetTickCount64();
-    const Ogre::Vector3 measuredHeadLocal=character->getOrientation().Inverse()*(bodyWorld*head->_getDerivedPosition()-feet);
+    const Ogre::Vector3 measuredHeadLocal=character->getOrientation().Inverse()*(bodyWorld*nativeLandmark-feet);
     if(postureAnchor.sample(nativePosture,measuredHeadLocal,units,postureNow) && note) {
         const Ogre::Vector3 target=postureAnchor.target()/units;
         char message[240];sprintf_s(message,"Native rig posture anchor: stealth=%d head-from-feet-local=%.5f,%.5f,%.5f measured-window=500ms blend=300ms XR-reference-preserved=1",nativePosture,target.x,target.y,target.z);note(message);
@@ -431,11 +455,25 @@ void beginRig(const OkvrFrameInput& input,OkvrGameState& output,Character* chara
         if(output.handSolveError[side]<=.01f && (actual-controller).length()<=units*.05f)output.handsReady|=1u<<side;
     }
     publishBones();
-    if(weapon && right && (output.handsReady&2)) {
+    bool verifiedRightHandAttachment=false;
+    bool attachmentCacheMatch=false,attachmentNodeMatch=false,attachmentSeparateNode=false;
+    Ogre::OldBone* attachmentOwner=0;Ogre::OldNode* socket=0;
+    Held held;
+    if(weapon && right && ((output.handsReady&2) || rigGripEnabled())) {
         AttachmentGuard guard(false);
-        Held held;std::map<ItemKey,Held>::const_iterator i=attachments.find(ItemKey(weapon->getHandle()));if(i!=attachments.end()) held=i->second;
-        Ogre::OldNode* socket=held.entity?nativeAttachment(body,held.entity):0;
-        if(socket && held.node && held.entity->getParentNode()==held.node && held.node!=bodyNode) {
+        std::map<ItemKey,Held>::const_iterator i=attachments.find(ItemKey(weapon->getHandle()));
+        if(i!=attachments.end()){held=i->second;attachmentCacheMatch=true;}
+        socket=held.entity?nativeAttachment(body,held.entity,attachmentOwner):0;
+        attachmentNodeMatch=held.entity && held.node && held.entity->getParentNode()==held.node;
+        attachmentSeparateNode=held.node && held.node!=bodyNode;
+        if(socket && attachmentNodeMatch && attachmentSeparateNode) {
+          if(rigGripEnabled()) {
+            std::vector<Ogre::OldNode*> nativeBones;
+            const unsigned count=skeleton->getNumBones();
+            if(count<=256)for(unsigned b=0;b<count;++b)nativeBones.push_back(skeleton->getBone(static_cast<unsigned short>(b)));
+            verifiedRightHandAttachment=rigGripAttachmentOnHand<Ogre::OldNode>(attachmentOwner,right,nativeBones);
+          }
+          if(output.handsReady&2) {
             // The authored tag point already includes the bone and item grip
             // offsets. Publish it after the tracked skeleton; a freshly created
             // item's scene node can still contain a temporary placement pose.
@@ -458,7 +496,34 @@ void beginRig(const OkvrFrameInput& input,OkvrGameState& output,Character* chara
             Ogre::Vector3 a,b;weaponSegment(published,bounds.mCenter,bounds.mHalfSize,a,b);
             const Ogre::Vector3 shift=au->render->getSceneRelativeOrigin();a+=shift;b+=shift;
             output.meleeStart[0]=a.x;output.meleeStart[1]=a.y;output.meleeStart[2]=a.z;output.meleeEnd[0]=b.x;output.meleeEnd[1]=b.y;output.meleeEnd[2]=b.z;output.meleeShapeValid=1;
+          }
         }
+    }
+    if(rigGripEnabled()) {
+      RigGripHand gripHands[2];
+      for(unsigned side=0;side<2;++side) {
+        Ogre::OldBone* wrist=bone(side?"Bip01 R Hand":"Bip01 L Hand");
+        Ogre::OldBone* elbow=bone(side?"Bip01 R Forearm":"Bip01 L Forearm");
+        if(!wrist || !elbow)continue;
+        gripHands[side].valid=true;gripHands[side].bone=wrist->getHandle();
+        gripHands[side].wrist=-boneInverseBindPosition(wrist);
+        gripHands[side].distal=boneInverseBindPosition(elbow)-boneInverseBindPosition(wrist);
+        gripHands[side].palm=boneInverseBind(wrist).Inverse()*-Ogre::Vector3::UNIT_Z;
+        gripHands[side].amount=rigGripClosure(valid[side],input.hands[side].squeeze,
+            side==1 && verifiedRightHandAttachment,side==0 && output.supportGripReady);
+      }
+      registerRigGrip(input.frameId,body,gripHands);
+      if(note && input.frameId%600==0) {
+          char ownerName[96];
+          if(attachmentOwner)inventoryName(ownerName,attachmentOwner->getName());else strcpy_s(ownerName,"<none>");
+          char attachmentMessage[640];sprintf_s(attachmentMessage,"Native grip attachment: frame=%I64u weapon=%p right=%p cache-match=%u entity=%p node=%p node-match=%u separate-node=%u socket=%p owner=%p owner-handle=%u owner-name=\"%s\" owner-is-right=%u owner-under-right=%u",
+              static_cast<unsigned __int64>(input.frameId),weapon,right,attachmentCacheMatch?1:0,held.entity,held.node,
+              attachmentNodeMatch?1:0,attachmentSeparateNode?1:0,socket,attachmentOwner,
+              attachmentOwner?attachmentOwner->getHandle():65535,ownerName,attachmentOwner && attachmentOwner==right?1:0,verifiedRightHandAttachment?1:0);note(attachmentMessage);
+          char message[320];sprintf_s(message,"Native grip state: frame=%I64u verified-right-hand-attachment=%u controller-pose=%u,%u closure=%.3f,%.3f gameplay-hands=%u gameplay-weapon=%u",
+              static_cast<unsigned __int64>(input.frameId),verifiedRightHandAttachment?1:0,valid[0]?1:0,valid[1]?1:0,
+              gripHands[0].amount,gripHands[1].amount,output.handsReady,output.heldWeaponReady);note(message);
+      }
     }
     if(note && input.frameId%600==0) {
         char message[640];
@@ -474,6 +539,7 @@ void beginRig(const OkvrFrameInput& input,OkvrGameState& output,Character* chara
     }
 }
 void endRig() {
+    resetRigGripFrame();
     rigFrame=0;resetRigVisibilityFrame(false);
     if(heldNode) {
         AttachmentGuard guard(false);std::map<ItemKey,Held>::const_iterator i=attachments.find(ItemKey(heldItem));
@@ -487,5 +553,5 @@ void endRig() {
         c->setCustomViewMatrix(savedCamera.customView,savedCamera.view);c->setCustomProjectionMatrix(savedCamera.customProjection,savedCamera.projection);savedCamera.camera=0;
     }
 }
-void stopRig() {InterlockedExchange(&attachmentsEnabled,0);endRig();stopRigMetadata();clearRigVisibility();anchored=false;anchorBodyIdentity.reset();settlingBodyIdentity.reset();postureAnchor.reset();snapTurn.reset();inventoriedBodies.clear();boneInventory=false;AttachmentGuard guard(true);attachments.clear();}
+void stopRig() {InterlockedExchange(&attachmentsEnabled,0);endRig();stopRigGrip();stopRigMetadata();clearRigVisibility();anchored=false;anchorBodyIdentity.reset();settlingBodyIdentity.reset();postureAnchor.reset();snapTurn.reset();inventoriedBodies.clear();boneInventory=false;AttachmentGuard guard(true);attachments.clear();}
 }

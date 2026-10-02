@@ -17,7 +17,8 @@ struct StereoPixelConstants {uint32_t layerMask[4]{};StereoLightingGeometry geom
 // neither embedded nor distributed. Unsupported shader constructs throw.
 // Pixel variants must be cached by original PS plus the producing GS binding.
 bool isDeferredLightingProgram(const std::string& name);
-StereoPixelShader makeStereoPixelShader(const void* bytecode,size_t bytes,StereoEyeBinding eye,bool nearGeometry=false,bool radialGeometry=false);
+bool isAtmosphereFogProgram(const std::string& name);
+StereoPixelShader makeStereoPixelShader(const void* bytecode,size_t bytes,StereoEyeBinding eye,bool nearGeometry=false,bool radialGeometry=false,bool atmosphereFog=false);
 StereoGeometryShader makeStereoGeometryShader(const void* vertexBytecode,size_t bytes,bool screenSpace);
 std::vector<uint8_t> assembleShaderText(const std::string& assembly);
 }

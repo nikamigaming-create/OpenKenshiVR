@@ -40,7 +40,7 @@ Headless GPU tests check both array layers, per-eye and shared texture samples, 
 
 Reliability regressions also cover immediate controller handoff, malformed panel data, XR teardown/restart and capture metadata validation. See the [2026-10-01 polish notes](docs/polish-2026-10-01.md) for the changes, passing checks and remaining acceptance work.
 
-The [2026-10-02 native checkpoint](docs/native-verification-2026-10-02.md) records a loaded game and a completed wrist motion take. Body-camera visibility, open weapon grips and performance still fail acceptance; this build is not certified for headset play.
+The [2026-10-02 native checkpoint](docs/native-verification-2026-10-02.md) records loaded-game wrist and head motion, a measured eye-camera correction, and a native movement-speed fix. The measured human-male camera no longer shows the previous torso-interior strip. The atmosphere/fog correction passed a matched pose and a 119-pair, 30.282-second sparse head-motion review without the prior band. An opt-in hand-closure candidate subsequently passed sampled head/arm motion and sheath/redraw checks on the human-male Iron Club fixture. Broader grip, performance and gameplay acceptance remain unresolved; this build is not certified for headset play.
 
 ## Owned shader audit
 
@@ -63,18 +63,31 @@ The original DLLs/configuration in the workspace are reference inputs and ignore
 
 The current vanilla human fixture renders both tracked arms, an Iron Club at its
 native hand socket, and the HUD on the left forearm. Draw, sheath and redraw have
-been observed in final-eye captures. This is still an incomplete grip:
-previous captures show open fingers. Metadata from the owned stock male/female
-skeletons confirms no articulated finger chains; a convincing grip path and the
-currently loaded character still need verification.
-World/sky artifacts also remain in motion captures. Neither a complete weapon
-grip nor general visual acceptance has passed.
+been observed in final-eye captures. Metadata from the owned stock male/female
+skeletons confirms no articulated finger chains. An experimental closure
+candidate derives digit branches from the native mesh. With `-RigHandCurl`, the
+human-male Iron Club fixture retained curled fingers and palm contact in both
+eyes through sampled head and arm motion, including reach clamping, and reopened
+when sheathed. It remains off by default; other bodies, proportions, clothing,
+weapon families and tracking-loss recovery have not passed that review.
+The camera now derives a landmark from the
+native character's morphed eyelid region when its topology and Head skin weights
+validate; unsupported bodies retain the explicit Head-bone fallback. Only the
+current human-male fixture has passed the bounded eye-camera comparison.
+The measured atmosphere defect is corrected in the retained motion take; broader
+world, weather and postprocessing coverage remains unproven. Complete weapon
+coverage and general visual acceptance have not passed.
 
 The native GUI consumer runs after MyGUI's frame event, gated until title-screen initialization completes. It receives bounded POD event packets and cancels stale input. Direct MyGUI shader bindings are captured even outside scene-object scopes. The bottom HUD follows the left forearm and is operated with the right pointer; inventory and other native windows use separate GPU textures and absolute world anchors. In-game simulator testing has exercised inventory opening, independent panel movement with grip, and the moved window's native close button. Complete drag, scroll, dialogue and menu coverage remains pending. Anatomical alignment, every weapon's lifecycle and physical headset playability remain unverified. Native gameplay actions run on the selected character's simulation update.
 
 The isolated launcher supports a private copy of a save whose name starts with `okvr-test-`. It requests that save after menu initialization without desktop input. See [development setup](docs/development.md). Its opt-in capture directory accepts `capture-request.txt` and writes both final eyes plus submission metadata. Diagnostic captures perform CPU readback and must not be used for performance claims.
 
 `scripts/package-source.ps1` audits the tracked source and reachable history, then creates an archive from the exact committed Git blobs with per-file hashes. The ZIP is checked against that commit. Dependencies, game assets, supplied binaries, build outputs and private evidence are excluded. The repository is currently local; public publication and the full feature video remain pending.
+
+The [experimental candidate workflow](docs/experimental-install.md) separately
+builds a clean-revision receipt and produces the project DLL pair with matching
+project/dependency source archives, default-off stereo configuration, notices
+and explicit acceptance limits. It performs no installation or publication.
 
 ## License
 

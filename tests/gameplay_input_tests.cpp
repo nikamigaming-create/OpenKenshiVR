@@ -110,6 +110,25 @@ int main() {
     using namespace okvr_game;
     combatOwnership();
     nativePauseBlocking();
+    GameplayMoveScale scaling;
+    require(gameplayMoveScale(20,20,.375f,false,scaling) && close(scaling.gain,.20625f) && close(scaling.expectedSpeed,4.125f),"Half stick must apply native speed exactly once");
+    // Independent native-consumer contract: Ogre speed becomes Havok speed
+    // at 0.1, multiplies direct direction, and converts back at 10. Different
+    // update partitions must cover the same unobstructed, settled-velocity path.
+    for(unsigned steps=30;steps<=120;steps*=2) {
+        const float dt=1.f/steps;
+        const float nativeVelocity=(20.f*.1f)*scaling.gain*10.f;
+        const float distance=nativeVelocity*dt,limit=std::sqrt(scaling.travelSquared);
+        float travelled=0;for(unsigned i=0;i<steps;++i)travelled+=distance<limit?distance:limit;
+        require(std::abs(travelled-4.125f)<.0001f,"Direct movement must not multiply speed twice or depend on update cadence");
+    }
+    require(gameplayMoveScale(3,20,.375f,false,scaling) && close(scaling.expectedSpeed,.61875f),"Native walking speed order must remain authoritative");
+    require(gameplayMoveScale(20,6,.375f,false,scaling) && close(scaling.expectedSpeed,1.2375f),"Native posture or stat speed cap must remain authoritative");
+    require(gameplayMoveScale(20,6,1,true,scaling) && close(scaling.gain,1) && close(scaling.expectedSpeed,6),"Sprint must not exceed the native speed cap");
+    require(!gameplayMoveScale(0,20,1,false,scaling) && !gameplayMoveScale(20,0,1,false,scaling),"Zero native speed must stop direct movement");
+    require(!gameplayMoveScale(20,20,1.1f,false,scaling) && !gameplayMoveScale(-1,20,1,false,scaling),"Invalid native speed or stick scale must stop direct movement");
+    require(!gameplayMoveScale(std::numeric_limits<float>::quiet_NaN(),20,1,false,scaling) && !gameplayMoveScale(20,std::numeric_limits<float>::infinity(),1,false,scaling),"Nonfinite native speeds must fail closed");
+    require(!gameplayMoveScale(std::numeric_limits<float>::max(),std::numeric_limits<float>::max(),1,true,scaling) && scaling.gain==0,"Overflowed travel bounds must not publish a movement command");
     GameplayButtonGate button;
     require(!button.update(true,true) && !button.held(),"A held startup action must wait for neutral");
     require(!button.update(true,false) && !button.held(),"Neutral must not emit an action");

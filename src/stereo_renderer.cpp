@@ -86,7 +86,7 @@ struct StereoRenderer::Impl {
     RenderDiagnostic diagnostic;
     std::unique_ptr<UiRenderer> ui;
     uint64_t frame=0;
-    bool deferredLighting=false;
+    bool deferredLighting=false,atmosphereFog=false;
     StereoPixelConstants pixelConstants{};
     bool lightingGeometry=false,maskUploaded=false;
     struct Target {
@@ -104,6 +104,7 @@ struct StereoRenderer::Impl {
         ComPtr<ID3D11Texture2D> source;
         D3D11_SHADER_RESOURCE_VIEW_DESC desc{};
         Target* target{};
+        uint64_t touched=0;
     };
     struct Vertex {
         ComPtr<ID3D11VertexShader> original;
@@ -178,6 +179,7 @@ struct StereoRenderer::Impl {
     ID3D11ShaderResourceView* srv(ID3D11ShaderResourceView* original,bool& stereo) {
         if(!original) return nullptr;
         auto& result=srvs[original];
+        result.touched=frame;
         if(!result.original) {
             // A retained view keeps its immutable descriptor and source alive.
             // Commit only after validation, so a failed first use can retry.
@@ -199,6 +201,14 @@ struct StereoRenderer::Impl {
         }
         return view.Get();
     }
+    void releaseIdleResourceViews() {
+        // Cached array views retain the game's source texture. Let streamed
+        // assets unload after they stop being sampled; recreate views on reuse.
+        // Targets own stereo history separately and never borrow these entries.
+        if(frame%60)return;
+        for(auto i=srvs.begin();i!=srvs.end();)
+            if(frame-i->second.touched>120)i=srvs.erase(i);else ++i;
+    }
     Vertex& vertex(ID3D11VertexShader* original,bool screen) {
         auto& result=vertices[original];if(!result.original) result.original=original;
         if(!result.shader[screen]) {
@@ -210,11 +220,11 @@ struct StereoRenderer::Impl {
     }
     ID3D11PixelShader* pixel(ID3D11PixelShader* original,StereoEyeBinding eye,uint32_t& slots) {
         if(!original) {slots=0;return nullptr;}
-        const unsigned key=eye.registerIndex*4+eye.component+(deferredLighting?128:0);
+        const unsigned key=eye.registerIndex*4+eye.component+(deferredLighting?128:0)+(atmosphereFog?256:0);
         auto& result=pixels[original];if(!result.original) result.original=original;
         auto found=result.variants.find(key);
         if(found==result.variants.end()) {
-            auto code=shaderCode(original);auto generated=makeStereoPixelShader(code.data(),code.size(),eye,deferredLighting,deferredLighting);
+            auto code=shaderCode(original);auto generated=makeStereoPixelShader(code.data(),code.size(),eye,deferredLighting,deferredLighting,atmosphereFog);
             ComPtr<ID3D11PixelShader> shader;
             check(device->CreatePixelShader(generated.bytecode.data(),generated.bytecode.size(),nullptr,&shader),"Stereo pixel shader");
             found=result.variants.emplace(key,std::move(shader)).first;result.slots.emplace(key,generated.arraySlots);++stats.shaderCompilations;
@@ -230,10 +240,10 @@ struct StereoRenderer::Impl {
 StereoRenderer::StereoRenderer(ID3D11Device* device):impl_(std::make_unique<Impl>(device)) {}
 StereoRenderer::~StereoRenderer()=default;
 void StereoRenderer::beginFrame(const Mat4 (&clipDelta)[2],const StereoLightingGeometry* geometry) {
-    auto& p=*impl_;p.stats={};++p.frame;p.ui->beginFrame();
+    auto& p=*impl_;p.stats={};++p.frame;p.releaseIdleResourceViews();p.ui->beginFrame();
     // Native program labels describe this frame's scopes. A loading/menu
     // transition may start drawing before publishing another pixel label.
-    p.deferredLighting=false;
+    p.deferredLighting=false;p.atmosphereFog=false;
     p.maskUploaded=false;
     p.lightingGeometry=geometry!=nullptr;if(geometry)p.pixelConstants.geometry=*geometry;
     p.diagnostic.begin(p.frame,clipDelta,sizeof(clipDelta));
@@ -241,7 +251,7 @@ void StereoRenderer::beginFrame(const Mat4 (&clipDelta)[2],const StereoLightingG
 }
 void StereoRenderer::passLabels(const char* vertex,const char* pixel) {
     impl_->diagnostic.labels(vertex,pixel);
-    if(pixel && *pixel)impl_->deferredLighting=isDeferredLightingProgram(pixel);
+    if(pixel && *pixel) {impl_->deferredLighting=isDeferredLightingProgram(pixel);impl_->atmosphereFog=isAtmosphereFogProgram(pixel);}
 }
 void StereoRenderer::draw(StereoPass pass,void (*invoke)(void*),void* argument) {
     if(!invoke) throw std::invalid_argument("Missing original draw");
@@ -254,7 +264,7 @@ void StereoRenderer::draw(StereoPass pass,void (*invoke)(void*),void* argument) 
         for(auto v:rt) {if(v) {p.invalidate(v);v->Release();}}p.invalidate(ds.Get());
         invoke(argument);++p.stats.sharedDraws;return;
     }
-    if(p.deferredLighting && !p.lightingGeometry)throw std::runtime_error("Deferred lighting has no current eye geometry");
+    if((p.deferredLighting || p.atmosphereFog) && !p.lightingGeometry)throw std::runtime_error("Deferred lighting or atmosphere has no current eye geometry");
     SavedDraw saved(p.context.Get());
     if(saved.gs||saved.hs||saved.ds) throw std::runtime_error("Existing geometry or tessellation stage requires an explicit stereo adapter");
     D3D11_PRIMITIVE_TOPOLOGY topology;p.context->IAGetPrimitiveTopology(&topology);
@@ -357,7 +367,7 @@ ID3D11Texture2D* StereoRenderer::menuBackdrop(ID3D11Texture2D* original) {
 }
 void StereoRenderer::reset() {
     auto& p=*impl_;p.ui->reset();p.srvs.clear();p.rtvs.clear();p.dsvs.clear();p.targets.clear();p.vertices.clear();p.pixels.clear();p.stats={};
-    p.deferredLighting=false;p.lightingGeometry=false;p.maskUploaded=false;p.pixelConstants={};
+    p.deferredLighting=false;p.atmosphereFog=false;p.lightingGeometry=false;p.maskUploaded=false;p.pixelConstants={};
 }
 const StereoRenderStats& StereoRenderer::stats() const {return impl_->stats;}
 bool StereoRenderer::uiReady() const {return impl_->ui->ready();}

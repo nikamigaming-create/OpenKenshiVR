@@ -162,11 +162,45 @@ void postureAnchorTests() {
     close(anchor.value(2500),sneaking,"Replacement-body capture retained previous posture state");
     anchor.reset();close(anchor.value(3000),Vector3::ZERO,"Rig reset retained a previous posture target");
 }
+void eyeRegionTests() {
+    std::vector<Vector3> geometry;std::vector<size_t> region;
+    // An authored eyelid region may be duplicated at mesh/UV seams. Bounds
+    // preserve its midpoint independently of the duplicated triangle counts.
+    const Vector3 expected(.2f,2.1f,.17f);
+    for(unsigned i=0;i<16;++i) {
+        geometry.push_back(expected+Vector3(i&1?.06f:-.06f,i&2?.01f:-.01f,i&4?.008f:-.008f));
+        region.push_back(i);
+    }
+    geometry.push_back(Vector3(500,-300,2)); // another body region is irrelevant
+    Vector3 centre;
+    expect(okvr_game::nativeEyeRegion(geometry,region,centre),"Valid authored eye region rejected");
+    close(centre,expected,"Eye landmark ignored its final morphed native geometry");
+    region.push_back(0);region.push_back(0);
+    expect(okvr_game::nativeEyeRegion(geometry,region,centre),"Native seam duplication rejected");
+    close(centre,expected,"Repeated seam vertices biased the eye midpoint");
+    const Vector3 scale(1.2f,.8f,1.3f),translation(2,1,-4);
+    for(size_t i=0;i<geometry.size();++i)geometry[i]=geometry[i]*scale+translation;
+    expect(okvr_game::nativeEyeRegion(geometry,region,centre),"Morphed eye-region proportions rejected");
+    close(centre,expected*scale+translation,"Camera landmark substituted a stock fixed eye offset");
+    Matrix4 bind,current;
+    bind.makeTransform(Vector3(1,2,3),Vector3(.8f,1.1f,.9f),Quaternion(Radian(.3f),Vector3::UNIT_Z));
+    current.makeTransform(Vector3(-4,2,8),Vector3(1.2f,.8f,1.1f),Quaternion(Radian(-.7f),Vector3::UNIT_Y));
+    const Matrix4 nativeHeadSkin=current*bind.inverseAffine();
+    close(nativeHeadSkin*centre,current*(bind.inverseAffine()*centre),"Authored eye region diverges from its native Head skin transform");
+    const Vector3 accepted=centre;region.push_back(geometry.size());
+    expect(!okvr_game::nativeEyeRegion(geometry,region,centre),"Out-of-range authored eye vertex accepted");
+    close(centre,accepted,"Rejected eye region changed the last usable landmark");
+    region.pop_back();geometry[0].z=std::numeric_limits<float>::infinity();
+    expect(!okvr_game::nativeEyeRegion(geometry,region,centre),"Nonfinite native eye position accepted");
+    geometry.assign(20,Vector3::ZERO);
+    expect(!okvr_game::nativeEyeRegion(geometry,region,centre),"Collapsed eye region accepted");
+}
 int main() {
     visibilityTests();
     controllerWristTests();
     headAnchorTests();
     postureAnchorTests();
+    eyeRegionTests();
     okvr_game::RigBodyIdentity baseline;
     int appearanceA,appearanceB,bodyA,bodyB,skeletonA,skeletonB;
     expect(!baseline.matches(&appearanceA,&bodyA,&skeletonA),"An uncaptured body must not reuse a previous eye baseline");
@@ -242,5 +276,5 @@ int main() {
     expect(std::abs((segmentEnd-segmentStart).length()-9.f)<.0001f,"Scaled native blade length was lost");
     okvr_game::weaponSegment(published,center,Vector3(2,.3f,.4f),segmentStart,segmentEnd);
     close(segmentEnd,published*Vector3(center.x+2,center.y,center.z),"Native weapon segment chose the wrong bound axis");
-    std::cout<<"Measured standing/sneak transitions, independent physical crouch, full native head placement, body identity recovery, head-only visibility, connected body skin, snap recovery, 128 wrist bases, controller wrist references, 256 arm targets, current-head turns, support grip and equipped-root transforms passed\n";
+    std::cout<<"Source-bound eye-region geometry, measured standing/sneak transitions, independent physical crouch, full native head placement, body identity recovery, head-only visibility, connected body skin, snap recovery, 128 wrist bases, controller wrist references, 256 arm targets, current-head turns, support grip and equipped-root transforms passed\n";
 }

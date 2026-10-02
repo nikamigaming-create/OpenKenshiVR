@@ -5,6 +5,7 @@
 #include <d3dcompiler.h>
 #include <wrl/client.h>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstring>
 #include <cstdlib>
@@ -35,6 +36,22 @@ struct Surface {
     ComPtr<ID3D11RenderTargetView> rtv;
     ComPtr<ID3D11DepthStencilView> dsv;
     ComPtr<ID3D11ShaderResourceView> srv;
+};
+class TextureLifetime final:public IUnknown {
+    std::atomic<ULONG> references{1};
+    std::shared_ptr<std::atomic<bool>> destroyed;
+public:
+    explicit TextureLifetime(std::shared_ptr<std::atomic<bool>> result):destroyed(std::move(result)){}
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID id,void** out) override {
+        if(!out)return E_POINTER;*out=nullptr;
+        if(id!=__uuidof(IUnknown))return E_NOINTERFACE;
+        *out=static_cast<IUnknown*>(this);AddRef();return S_OK;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override {return ++references;}
+    ULONG STDMETHODCALLTYPE Release() override {
+        const ULONG count=--references;
+        if(!count){destroyed->store(true);delete this;}return count;
+    }
 };
 struct Gpu {
     ComPtr<ID3D11Device> device;ComPtr<ID3D11DeviceContext> context;
@@ -137,10 +154,38 @@ void cachedSourceTransitions(Gpu& g) {
     g.target(source);g.shaders(smallTriangle,red);g.draw(okvr::StereoPass::World);sample();
     g.expect(output,0,8,16,0xff0000ff,"Layer bits update when a cached source is stereo again");
     g.expect(output,1,24,16,0xff0000ff,"Re-promoted right source remains independent");
+    g.target(output);for(unsigned frame=0;frame<180;++frame)g.begin();sample();
+    g.expect(output,0,8,16,0xff0000ff,"Expired input view rebuilds from retained left stereo history");
+    g.expect(output,1,24,16,0xff0000ff,"Expired input view rebuilds from retained right stereo history");
     // The mask buffer still holds a stereo bit before reset. With no new frame,
     // the first post-reset mono draw must upload zero rather than reuse it.
     g.renderer->reset();if(g.intercepted)okvr::beginStereoHooks();sample();
     for(unsigned eye=0;eye<2;++eye)g.expect(output,eye,16,16,0xffff0000,"Reset invalidates uploaded layer bits before a mono bind");
+}
+void streamedTextureLifetime(Gpu& g) {
+    auto source=g.surface(),output=g.surface();
+    const float greenColor[4]{0,1,0,1};g.clear(source,greenColor);
+    auto destroyed=std::make_shared<std::atomic<bool>>(false);
+    const GUID lifetimeId={0x4e8e3c52,0x9324,0x4ed0,{0x9c,0x57,0x40,0x8c,0xf8,0x39,0x72,0x20}};
+    auto sentinel=new TextureLifetime(destroyed);
+    const auto attached=source.texture->SetPrivateDataInterface(lifetimeId,sentinel);sentinel->Release();
+    check(attached,"Track streamed texture destruction");
+    auto sample=[&] {
+        g.target(output);auto view=source.srv.Get();g.context->PSSetShaderResources(0,1,&view);
+        g.shaders(full,post);g.draw(okvr::StereoPass::Screen);
+        for(unsigned eye=0;eye<2;++eye)g.expect(output,eye,16,16,0xff00ff00,"Streamed texture remains correct after view recreation");
+    };
+    g.begin();sample();
+    // The game still owns this texture after its cached view expires. A later
+    // bind must rebuild the array view and preserve the sampled pixels.
+    g.target(output);for(unsigned frame=0;frame<180;++frame)g.begin();sample();
+    // Unbind and discard every native reference, leaving only the renderer
+    // cache. Readback above completed the GPU work before testing COM lifetime.
+    g.target(output);source={};g.context->Flush();
+    require(!destroyed->load(),"Recent source remains cached before its idle deadline");
+    for(unsigned frame=0;frame<180;++frame)g.begin();
+    g.context->Flush();
+    require(destroyed->load(),"Idle stereo view cache must release an unloaded native texture");
 }
 void frameLightingFreshness(Gpu& g) {
     auto source=g.surface(),output=g.surface();
@@ -248,6 +293,70 @@ float4 main(uint id:SV_VertexID):SV_POSITION {
         for(unsigned eye=0;eye<2;++eye)for(const auto& sample:std::array<std::array<unsigned,2>,3>{{{16,16},{2,2},{29,29}}})
             g.expect(colour,eye,sample[0],sample[1],oldCap?0xff0000ff:0xffff0000,oldCap?"Old far cap reproduces stale HDR sky":"Native far replaces stale HDR sky in both eyes");
     }
+}
+void atmosphereEyeRays(Gpu& g) {
+    auto source=g.surface(),output=g.surface();
+    const char* vertex=R"(
+        struct Out {float4 position:SV_POSITION;float2 uv:TEXCOORD0;float3 ray:TEXCOORD1;};
+        Out main(uint id:SV_VertexID) {Out o;o.uv=float2((id<<1)&2,id&2);
+            o.position=float4(o.uv*float2(2,-2)+float2(-1,1),.5,1);
+            o.ray=float3(o.position.x*3,o.position.y*.1-.8,-1);return o;})";
+    // Independent atmosphere contract: zero radial depth means the far sky,
+    // then native rotation consumes a position reconstructed from that ray.
+    const char* fog=R"(
+        Texture2D gBuf2:register(t0);SamplerState nearest:register(s0);
+        cbuffer Camera:register(b0){float4 mat0;float4 mat1;float4 mat2;float farClip;float3 unused;}
+        float4 main(float4 pixel:SV_POSITION,float2 uv:TEXCOORD0,float3 ray:TEXCOORD1):SV_TARGET {
+            float distance=gBuf2.Sample(nearest,uv).x*farClip;
+            if(distance==0)distance=farClip;
+            float3 position=normalize(ray)*distance;
+            float3 world=position.y*mat1.xyz+position.x*mat0.xyz+position.z*mat2.xyz;
+            return float4(world*.02+.5,1);
+        })";
+    const float constants[]{1,0,0,0,0,1,0,0,0,0,1,0,10,0,0,0};
+    D3D11_BUFFER_DESC desc{};desc.ByteWidth=sizeof(constants);desc.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
+    D3D11_SUBRESOURCE_DATA data{};data.pSysMem=constants;ComPtr<ID3D11Buffer> camera;
+    check(g.device->CreateBuffer(&desc,&data,&camera),"Atmosphere camera fixture");
+    auto cb=camera.Get();g.context->PSSetConstantBuffers(0,1,&cb);
+    const okvr::Fov fovs[2]={{-.95f,.65f,.75f,-.85f},{-.65f,.95f,.75f,-.85f}};
+    okvr::Pose poses[2];okvr::StereoLightingGeometry geometry{};
+    for(unsigned eye=0;eye<2;++eye) {
+        const float pitch=.14f;poses[eye]={{eye?.032f:-.032f,.015f,0},{std::sin(pitch/2),0,0,std::cos(pitch/2)}};
+        const auto view=okvr::view(poses[eye]),projection=okvr::projection(fovs[eye],.03f,100,true);
+        geometry.clipToCenter[eye]=okvr::multiply(okvr::inverse(view),okvr::inverse(projection));
+        geometry.centerToClip[eye]=okvr::multiply(projection,view);
+        geometry.eyeOrigin[eye][0]=poses[eye].position.x;geometry.eyeOrigin[eye][1]=poses[eye].position.y;geometry.eyeOrigin[eye][3]=1;
+    }
+    g.shaders(vertex,fog);
+    for(bool sky:{true,false}) {
+        const float depth[]{sky?0.f:.2f,0,0,1};g.clear(source,depth);
+        uint32_t legacy=0;
+        for(bool adapted:{false,true}) {
+            g.begin(0,0,&geometry);g.clear(output);g.target(output);
+            auto srv=source.srv.Get();g.context->PSSetShaderResources(0,1,&srv);
+            const char* fault=std::getenv("OKVR_TEST_LEGACY_FOG");
+            g.renderer->passLabels("fixture",adapted && !(fault && std::strcmp(fault,"1")==0)?"Deferred_AtmosphereFog":"fixture");
+            g.draw(okvr::StereoPass::Screen);
+            if(!adapted){legacy=g.pixel(g.renderer->stereoTexture(output.texture.Get()),0,4,10);continue;}
+            require(legacy!=g.pixel(g.renderer->stereoTexture(output.texture.Get()),0,4,10),"Native center fog rays must reproduce the wrong horizon");
+            for(unsigned eye=0;eye<2;++eye)for(const auto xy:std::array<std::array<unsigned,2>,3>{{{4,10},{24,20},{16,16}}}) {
+                const float u=(xy[0]+.5f)/32,v=1-(xy[1]+.5f)/32;
+                auto direction=okvr::rotate(poses[eye].orientation,{std::tan(fovs[eye].left)*(1-u)+std::tan(fovs[eye].right)*u,
+                    std::tan(fovs[eye].down)*(1-v)+std::tan(fovs[eye].up)*v,-1});
+                auto dot=[](okvr::Vec3 a,okvr::Vec3 b){return a.x*b.x+a.y*b.y+a.z*b.z;};
+                direction=direction*(1/std::sqrt(dot(direction,direction)));
+                const auto origin=poses[eye].position;const float b=dot(origin,direction),radius=sky?10.f:2.f;
+                const auto point=origin+direction*(-b+std::sqrt(b*b+radius*radius-dot(origin,origin)));
+                uint32_t expected=0xff000000;const float components[]{point.x,point.y,point.z};
+                for(unsigned channel=0;channel<3;++channel)expected|=uint32_t(std::lround((components[channel]*.02f+.5f)*255))<<(channel*8);
+                g.expectNear(output,eye,xy[0],xy[1],expected,"Atmosphere uses each eye ray for sky and finite radial geometry");
+            }
+        }
+    }
+    g.shaders(vertex,green);g.renderer->passLabels("fixture","Deferred_AtmosphereFog");
+    bool rejected=false;try{g.draw(okvr::StereoPass::Screen);}catch(const std::runtime_error&){rejected=true;}
+    require(rejected,"Unknown atmosphere reconstruction must fail closed");
+    ID3D11ShaderResourceView* empty=nullptr;g.context->PSSetShaderResources(0,1,&empty);
 }
 void frameLightingIsolation(Gpu& g) {
     auto colour=g.surface();g.begin();g.target(colour);g.shaders(full,green);
@@ -362,8 +471,10 @@ int main(int argc,char** argv) {
         g.renderer->reset();require(!g.renderer->uiReady(),"Reset discards captured GUI readiness and references");
         g.begin();require(!g.renderer->uiReady(),"Missing UI draw cannot reuse stale menu content");
         skyCoverage(g);
+        atmosphereEyeRays(g);
         frameLightingIsolation(g);
         cachedSourceTransitions(g);
+        streamedTextureLifetime(g);
         frameLightingFreshness(g);
         const auto before=g.calls;g.context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_LINELIST);
         bool rejected=false;try {g.draw(okvr::StereoPass::World);} catch(const std::runtime_error&) {rejected=true;}

@@ -39,7 +39,7 @@ struct State {
     ComPtr<ID3D11DeviceContext> context;
     Present present{}; Resize resize{};Update manager{},workspace{};
     void* presentTarget{};void* resizeTarget{};
-    bool rendering{},enabled{true};
+    bool rendering{},enabled{true},presentFailureReported{};
     uint64_t frames{},workspaces{};
     HMODULE gameModule{};
     OkvrGameStart gameStart{};
@@ -151,6 +151,13 @@ void loadBridge() {
     api.width=resolve<GetUInt>(ogre,"?getWidth@RenderTarget@Ogre@@UEBAIXZ");
     api.height=resolve<GetUInt>(ogre,"?getHeight@RenderTarget@Ogre@@UEBAIXZ");
 }
+void logGraphicsFailure(const char* boundary,const HRESULT* result=nullptr) noexcept {
+    try {
+        const HRESULT reason=state && state->device?state->device->GetDeviceRemovedReason():S_OK;
+        if(result)log("D3D11 failure: boundary=%s result=0x%08X removed-reason=0x%08X frame=%llu",boundary,unsigned(*result),unsigned(reason),state?state->frames:0);
+        else log("D3D11 state at exception: boundary=%s removed-reason=0x%08X frame=%llu",boundary,unsigned(reason),state?state->frames:0);
+    } catch(...) {}
+}
 HRESULT STDMETHODCALLTYPE presentHook(IDXGISwapChain* chain,UINT interval,UINT flags) {
     if(state && !state->swapchain) {
         DXGI_SWAP_CHAIN_DESC desc{};
@@ -161,7 +168,11 @@ HRESULT STDMETHODCALLTYPE presentHook(IDXGISwapChain* chain,UINT interval,UINT f
             log("Captured game swapchain: %ux%u",desc.BufferDesc.Width,desc.BufferDesc.Height);
         }
     }
-    return state->present(chain,interval,flags);
+    const HRESULT result=state->present(chain,interval,flags);
+    if(FAILED(result) && state->swapchain.Get()==chain && !state->presentFailureReported) {
+        state->presentFailureReported=true;logGraphicsFailure("Present",&result);
+    }
+    return result;
 }
 void resetRenderer() {
     auto& s=*state;endStereoHooks();selectStereoRenderer(nullptr,nullptr);s.xr.shutdown();s.stereo.reset();
@@ -332,14 +343,15 @@ void managerHook(void* manager) {
         }
     } catch(const std::exception& e) {
         log("Game/XR frame preparation failed: %s",e.what());
+        logGraphicsFailure("frame preparation");
         if(s.gameReady) s.gameEnd();
         s.experimentalStereo=false;resetRenderer();
     }
     // Exactly one traversal; GPU hooks redirect supported draws into two layers.
-    try { s.manager(manager); } catch(...) {s.rendering=false;resetRenderer();if(s.gameReady) s.gameEnd();throw;}
+    try { s.manager(manager); } catch(...) {logGraphicsFailure("native render traversal");s.rendering=false;resetRenderer();if(s.gameReady) s.gameEnd();throw;}
     s.rendering=false;
     if(s.gameReady) s.gameEnd();
-    try {finishRenderer();} catch(const std::exception& e) {log("Stereo submission failed: %s",e.what());s.experimentalStereo=false;resetRenderer();}
+    try {finishRenderer();} catch(const std::exception& e) {log("Stereo submission failed: %s",e.what());logGraphicsFailure("stereo submission");s.experimentalStereo=false;resetRenderer();}
     if(s.frames==1) log("Game adapter active: %llu workspaces; experimental stereo=%u",s.workspaces,unsigned(s.experimentalStereo));
 }
 void hook(void* target,void* replacement,void** original) {

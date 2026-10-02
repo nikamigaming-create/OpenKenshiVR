@@ -38,15 +38,22 @@ std::vector<uint8_t> compile(const std::string& source,const char* profile) {
     auto begin=static_cast<const uint8_t*>(code->GetBufferPointer()); return {begin,begin+code->GetBufferSize()};
 }
 void reconstructRadialDepth(std::vector<std::string>& code,ID3D11ShaderReflection* reflection,
-                            unsigned temporary,const std::string& eye) {
+                            unsigned temporary,const std::string& eye,bool atmosphereFog=false) {
     // Native geometry stores distance from the center camera. Reconstruct the
     // intersection of that sphere with the actual eye ray; simply multiplying
     // an eye ray by center distance shifts shadows at close range.
-    auto variable=reflection->GetVariableByName("inverseView");D3D11_SHADER_VARIABLE_DESC matrix{};
-    if(FAILED(variable->GetDesc(&matrix)))variable=reflection->GetVariableByName("viewMatrix");
-    if(FAILED(variable->GetDesc(&matrix)) || matrix.Size!=64 || matrix.StartOffset%16)
+    auto variable=reflection->GetVariableByName(atmosphereFog?"mat0":"inverseView");D3D11_SHADER_VARIABLE_DESC matrix{};
+    if(!atmosphereFog && FAILED(variable->GetDesc(&matrix)))variable=reflection->GetVariableByName("viewMatrix");
+    if(FAILED(variable->GetDesc(&matrix)) || matrix.Size!=(atmosphereFog?16u:64u) || matrix.StartOffset%16)
         throw std::runtime_error("Lighting camera-relative matrix is unavailable");
     D3D11_SHADER_BUFFER_DESC buffer{};variable->GetBuffer()->GetDesc(&buffer);
+    if(atmosphereFog)for(unsigned i=1;i<3;++i) {
+        auto column=reflection->GetVariableByName(("mat"+std::to_string(i)).c_str());
+        D3D11_SHADER_VARIABLE_DESC part{};D3D11_SHADER_BUFFER_DESC owner{};
+        if(FAILED(column->GetDesc(&part)) || FAILED(column->GetBuffer()->GetDesc(&owner)) ||
+           part.Size!=16 || part.StartOffset!=matrix.StartOffset+16*i || std::strcmp(owner.Name,buffer.Name)!=0)
+            throw std::runtime_error("Atmosphere camera basis is unavailable");
+    }
     D3D11_SHADER_INPUT_BIND_DESC binding{};
     if(FAILED(reflection->GetResourceBindingDescByName(buffer.Name,&binding)))throw std::runtime_error("Lighting matrix buffer is unavailable");
     const std::string cb="cb"+std::to_string(binding.BindPoint);
@@ -66,6 +73,36 @@ void reconstructRadialDepth(std::vector<std::string>& code,ID3D11ShaderReflectio
                 if(sample!=code.size())throw std::runtime_error("Ambiguous lighting depth read");
                 sample=i;coordinates=a[1];
             }
+        }
+        if(atmosphereFog) {
+            // Fog stores its inverse-view rotation as three float4 columns.
+            // Match the native normalize(ray)*radialDistance producer, leaving
+            // that rotation and all atmosphere/ground-plane equations intact.
+            if(i<3 || i+3>=code.size() || code[i].rfind("mul ",0)!=0)continue;
+            const auto scaled=operands(code[i].substr(4));if(scaled.size()!=3)continue;
+            const auto dot=scaled[0].find('.');if(dot==std::string::npos || scaled[0].substr(dot)!=".xyz")continue;
+            const auto reg=scaled[0].substr(0,dot);
+            const std::regex scalar(R"(^r\d+\.([xyzw])\1\1\1$)");
+            const auto vector=[&](const std::string& value) {
+                const auto prefix=reg+".";if(value.rfind(prefix,0)!=0 || value.size()!=prefix.size()+4)return false;
+                const auto lanes=value.substr(prefix.size(),3);return lanes[0]!=lanes[1] && lanes[0]!=lanes[2] && lanes[1]!=lanes[2];
+            };
+            std::string radius,normalized;
+            if(vector(scaled[1]) && std::regex_match(scaled[2],scalar)){radius=scaled[2];normalized=scaled[1];}
+            else if(vector(scaled[2]) && std::regex_match(scaled[1],scalar)){radius=scaled[1];normalized=scaled[2];}
+            else continue;
+            if(code[i-3].rfind("dp3 ",0)!=0 || code[i-2].rfind("rsq ",0)!=0 || code[i-1].rfind("mul "+normalized.substr(0,normalized.size()-1)+",",0)!=0)continue;
+            const auto column=[&](unsigned row,const char* lanes){return cb+"["+std::to_string(matrixRow+row)+"]."+lanes;};
+            const auto first=operands(code[i+1].substr(4));
+            if(code[i+1].rfind("mul ",0)!=0 || first.size()!=3)continue;
+            const bool xFirst=first[1]==reg+".xxxx" && first[2]==column(0,"xyzx");
+            const bool yFirst=first[1]==reg+".yyyy" && first[2]==column(1,"xyzx");
+            if(!xFirst && !yFirst)continue;
+            const auto temp=first[0].substr(0,first[0].find('.'));
+            if(first[0]!=temp+".xyz" || code[i+2]!="mad "+reg+".xyw, "+reg+(xFirst?".yyyy, ":".xxxx, ")+column(xFirst?1:0,"xyxz")+", "+temp+".xyxz" ||
+               code[i+3]!="mad "+reg+".xyz, "+reg+".zzzz, "+column(2,"xyzx")+", "+reg+".xywx")continue;
+            if(position!=code.size())throw std::runtime_error("Ambiguous atmosphere position reconstruction");
+            position=i;destination=reg;distance=radius;continue;
         }
         if(i<2 || i+2>=code.size() || code[i].rfind("dp4 ",0)!=0)continue;
         const auto a=operands(code[i].substr(4));if(a.size()!=3)continue;
@@ -131,7 +168,8 @@ bool isDeferredLightingProgram(const std::string& name) {
            name=="Deferred_MainLight_HLSL" || name=="Deferred_MainLight_CSM_HLSL" || name=="Deferred_MainLight_HLSL_NoShadow" ||
            name=="Deferred_Light_FP" || name=="Deferred_Spotlight_FP";
 }
-StereoPixelShader makeStereoPixelShader(const void* data,size_t size,StereoEyeBinding eye,bool nearGeometry,bool radialGeometry) {
+bool isAtmosphereFogProgram(const std::string& name) {return name=="Deferred_AtmosphereFog" || name=="Deferred_AtmosphereFog_HLSL";}
+StereoPixelShader makeStereoPixelShader(const void* data,size_t size,StereoEyeBinding eye,bool nearGeometry,bool radialGeometry,bool atmosphereFog) {
     auto reflection=reflect(data,size); D3D11_SHADER_DESC desc{}; reflection->GetDesc(&desc);
     if(D3D11_SHVER_GET_TYPE(desc.Version)!=D3D11_SHVER_PIXEL_SHADER) throw std::runtime_error("Pixel shader expected");
     StereoPixelShader result;result.eye=eye;
@@ -265,10 +303,11 @@ StereoPixelShader makeStereoPixelShader(const void* data,size_t size,StereoEyeBi
         if(changed!=1)throw std::runtime_error("Deferred lighting depth rejection does not match the supported contract");
     }
     if(temps>4087) throw std::runtime_error("No free stereo temporary registers");
-    if(radialGeometry)reconstructRadialDepth(instructions,reflection.Get(),temps+2,"v"+std::to_string(eye.registerIndex)+"."+component);
+    if(atmosphereFog && (nearGeometry || radialGeometry))throw std::runtime_error("Atmosphere and lighting reconstruction contracts are distinct");
+    if(radialGeometry || atmosphereFog)reconstructRadialDepth(instructions,reflection.Get(),temps+2,"v"+std::to_string(eye.registerIndex)+"."+component,atmosphereFog);
     headerText+="dcl_input_ps constant v"+std::to_string(eye.registerIndex)+"."+component+"\n";
-    headerText+="dcl_constantbuffer CB13["+std::to_string(radialGeometry?19:1)+"], immediateIndexed\n";
-    headerText+="dcl_temps "+std::to_string(temps+(radialGeometry?9:2))+"\n";
+    headerText+="dcl_constantbuffer CB13["+std::to_string(radialGeometry || atmosphereFog?19:1)+"], immediateIndexed\n";
+    headerText+="dcl_temps "+std::to_string(temps+(radialGeometry || atmosphereFog?9:2))+"\n";
     const std::string location="r"+std::to_string(temps),layer="r"+std::to_string(temps+1);
     for(auto& instruction:instructions) {
         auto space=instruction.find(' ');

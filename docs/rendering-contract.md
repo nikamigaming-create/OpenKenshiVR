@@ -102,6 +102,31 @@ pixel positions and depth against independent asymmetric, rotated-eye fixtures,
 including a negative case using the stale narrow rays. The owned shader audit
 checks all five main/local lighting variants without distributing their source.
 
+The first-person camera uses a measured landmark from the selected body's final
+native bind geometry. The source `narrow_eyes` pose identifies an authored eyelid
+region; only its vertex membership is retained before the game removes pose
+records during appearance morphing. The final body must preserve the source
+vertex range and bind that region rigidly to the native Head bone. Finite,
+noncollapsed bounds provide the landmark, which the native Head skin transform
+maps into the current pose. No asset coordinates, vertex indices or arbitrary
+metric eye offset are embedded in the implementation.
+
+The factory can run on a loader thread, so it retains only owned metadata and
+opaque final-body identity. Final vertex readback occurs once at the selected
+render boundary through the native virtual buffer interface. Even a D3D11
+shadow buffer can require mapping; calling a base buffer implementation directly
+or reading it on the loader thread is not a valid substitute. Mesh identity,
+resource name and record generation are checked before publishing the landmark.
+Unsupported sources or failed measurements use an explicit Head-bone fallback.
+Native verification currently covers one human-male fixture, not all races,
+appearance changes or modded bodies.
+
+Standing/stealth changes request a bounded remeasurement of the complete native
+landmark, followed by a 300 ms blend. Same-stance animation does not repeatedly
+move the anchor. The XR reference remains independent, preserving physical head
+movement. Prone/crawling, ragdoll, initial crouched anchoring and same-object
+proportion changes remain outside the measured posture policy.
+
 Head visibility is scoped to the first-person view. The bones and
 the original mesh remain intact. For the selected character's body and clothing,
 the adapter builds a private index list from the native bone assignments. A
@@ -126,6 +151,14 @@ unmodified shader view matrix. This distinction is documented in the SDK's
 
 Remaining rendering work:
 
+An earlier head-motion take showed a hard atmosphere/fog color band, first
+introduced by `Deferred_AtmosphereFog` after a smooth SkyX output. The fog pass
+now uses the same per-eye radial-depth reconstruction contract as lighting while
+preserving the native fog equations and zero-depth sky policy. The corrected
+candidate passed a matched native pose and 119-pair/30.282-second sparse head
+sweep without recurrence. Broader weather/scene coverage and continuous motion
+remain separate acceptance requirements.
+
 1. Profile an actual game frame and classify eye-dependent targets versus shared shadow, animation, asset and simulation work.
 2. Verify the implemented array targets, stereo shader variants and union culling in actual opaque/skinned scenes.
 3. Correct and verify per-eye position reconstruction in deferred lighting, reflections, water, fog, transparency and postprocessing.
@@ -141,6 +174,25 @@ Remaining rendering work:
 - GPU measurements of the synthetic probe are not a Kenshi FPS prediction.
 
 ## Private diagnostics
+
+`run-game.ps1 -RigHandCurl` enables an experimental native hand closure
+candidate. It identifies five connected digit branches from the selected
+body's final bind positions and skin assignments, using the native wrist bind
+axes. Coincident UV seams share inferred joint motion while original vertex
+indices, skin weights, UVs and materials remain unchanged. Only owned copies of
+the position, normal and tangent streams are substituted for that body's draw;
+the same frame snapshot serves both eyes and shadows. Unsupported topology or
+buffer formats retain the native draw. Squeeze controls tracked free-hand closure;
+a verified native held weapon or tracked support grip requests full closure.
+Weapon ownership follows the observed tag owner through bounded current-skeleton
+bone identities, including authored prop bones beneath the wrist. Unknown parents
+and cycles fail closed. Reach acceptance still gates gameplay readiness; it must
+not open the visible hand around a verified native attachment. A free hand opens
+on tracking loss; a still-attached native weapon retains its grip.
+The launcher clears inherited enabling flags. The human-male Iron Club fixture
+passed paired-eye closure review through sampled head/arm motion and sheath/redraw.
+The candidate remains off by default pending broader bodies, clothing, weapons,
+tracking recovery and physical-headset acceptance.
 
 Eye and culling far distances preserve the native camera configuration. SkyX
 sizes its dome from that distance; a shorter arbitrary cap clips the central

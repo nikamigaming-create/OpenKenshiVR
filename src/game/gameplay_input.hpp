@@ -90,6 +90,26 @@ struct GameplayMoveIntent {
     GameplayMoveIntent():x(0),z(0),amount(0) {}
 };
 
+struct GameplayMoveScale {
+    float gain,expectedSpeed,travelSquared;
+    GameplayMoveScale():gain(0),expectedSpeed(0),travelSquared(0){}
+};
+inline bool gameplayMoveScale(float nativeDesired,float nativeMaximum,float amount,bool sprint,GameplayMoveScale& result) {
+    result=GameplayMoveScale();
+    if(!gameplayFinite(nativeDesired) || !gameplayFinite(nativeMaximum) || !gameplayFinite(amount)
+       || nativeDesired<=0 || nativeMaximum<=0 || amount<=0 || amount>1)return false;
+    GameplayMoveScale value;value.gain=amount*(sprint?1.f:.55f);
+    value.expectedSpeed=(nativeDesired<nativeMaximum?nativeDesired:nativeMaximum)*value.gain;
+    // Native direct movement multiplies this dimensionless gain by its own
+    // desired speed, then integrates native simulation time through collision.
+    // Its second argument is squared travel, bounded here by a fresh input's
+    // lifetime at the native maximum. Speed orders can change in native update.
+    const float travel=nativeMaximum*value.gain*(GAMEPLAY_INPUT_TIMEOUT_MS*.001f);
+    value.travelSquared=travel*travel;
+    if(!gameplayFinite(value.expectedSpeed) || !gameplayFinite(value.travelSquared))return false;
+    result=value;return true;
+}
+
 // Project the head's forward basis before mixing stick axes. Projecting the
 // already mixed vector made head pitch change the direction of diagonal motion.
 inline bool gameplayMoveIntent(const OkvrPose& head,float sx,float sy,GameplayMoveIntent& intent) {

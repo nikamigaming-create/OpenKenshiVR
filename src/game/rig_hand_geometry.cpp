@@ -21,6 +21,7 @@ namespace okvr_game {
 namespace {
 void (*note)(const char*)=0;
 volatile LONG enabled=0;
+volatile LONG readerReady=0;
 SRWLOCK contextLock=SRWLOCK_INIT;
 struct Guard {Guard(){AcquireSRWLockExclusive(&contextLock);}~Guard(){ReleaseSRWLockExclusive(&contextLock);}};
 const Ogre::MeshPtr& (*entityMesh)(const Ogre::Entity*)=0;
@@ -41,8 +42,6 @@ size_t (*bufferBytes)(const Ogre::HardwareBuffer*)=0;
 Ogre::HardwareBuffer::Usage (*bufferUsage)(const Ogre::HardwareBuffer*)=0;
 bool (*bufferLocked)(const Ogre::HardwareBuffer*)=0;
 bool (*bufferShadow)(const Ogre::HardwareBuffer*)=0;
-void* (*bufferLock)(Ogre::HardwareBuffer*,size_t,size_t,Ogre::HardwareBuffer::LockOptions,Ogre::HardwareBuffer::UploadOptions)=0;
-void (*bufferUnlock)(Ogre::HardwareBuffer*)=0;
 size_t (*indexCount)(const Ogre::HardwareIndexBuffer*)=0;
 Ogre::HardwareIndexBuffer::IndexType (*indexType)(const Ogre::HardwareIndexBuffer*)=0;
 struct Part {uintptr_t entity,mesh;unsigned short track;};
@@ -73,16 +72,6 @@ Ogre::Mesh* borrowedMesh(Ogre::Entity* body) {
     // verified contract. Vertex-buffer pointers use their own public export.
     const Ogre::MeshPtr& wrapper=entityMesh(body);Ogre::Mesh* mesh=0;memcpy(&mesh,&wrapper,sizeof(mesh));return mesh;
 }
-struct ReadLock {
-    Ogre::HardwareBuffer* buffer;bool owned;
-    explicit ReadLock(Ogre::HardwareBuffer* value):buffer(value),owned(false){}
-    void* acquire(size_t offset,size_t length) {
-        void* bytes=bufferLock(buffer,offset,length,Ogre::HardwareBuffer::HBL_READ_ONLY,Ogre::HardwareBuffer::HBU_DEFAULT);
-        owned=true;if(!bytes)throw std::runtime_error("Native read lock returned no bytes");return bytes;
-    }
-    void release(){if(owned){owned=false;try {bufferUnlock(buffer);}catch(...){InterlockedExchange(&enabled,0);throw;}}}
-    ~ReadLock(){if(owned)try {release();}catch(...){InterlockedExchange(&enabled,0);}}
-};
 bool resolve() {
     HMODULE module=GetModuleHandleW(L"OgreMain_x64.dll");if(!module)return false;
 #define HAND_EXPORT(name,type,symbol) name=reinterpret_cast<type>(GetProcAddress(module,symbol));if(!name)return false
@@ -104,23 +93,16 @@ bool resolve() {
     HAND_EXPORT(bufferUsage,Ogre::HardwareBuffer::Usage (*)(const Ogre::HardwareBuffer*),"?getUsage@HardwareBuffer@Ogre@@QEBA?AW4Usage@12@XZ");
     HAND_EXPORT(bufferLocked,bool (*)(const Ogre::HardwareBuffer*),"?isLocked@HardwareBuffer@Ogre@@QEBA_NXZ");
     HAND_EXPORT(bufferShadow,bool (*)(const Ogre::HardwareBuffer*),"?hasShadowBuffer@HardwareBuffer@Ogre@@QEBA_NXZ");
-    HAND_EXPORT(bufferLock,void* (*)(Ogre::HardwareBuffer*,size_t,size_t,Ogre::HardwareBuffer::LockOptions,Ogre::HardwareBuffer::UploadOptions),"?lock@HardwareBuffer@Ogre@@UEAAPEAX_K0W4LockOptions@12@W4UploadOptions@12@@Z");
-    HAND_EXPORT(bufferUnlock,void (*)(Ogre::HardwareBuffer*),"?unlock@HardwareBuffer@Ogre@@UEAAXXZ");
     HAND_EXPORT(indexCount,size_t (*)(const Ogre::HardwareIndexBuffer*),"?getNumIndexes@HardwareIndexBuffer@Ogre@@QEBA_KXZ");
     HAND_EXPORT(indexType,Ogre::HardwareIndexBuffer::IndexType (*)(const Ogre::HardwareIndexBuffer*),"?getType@HardwareIndexBuffer@Ogre@@QEBA?AW4IndexType@12@XZ");
 #undef HAND_EXPORT
     return true;
 }
-void measure(const Context& selected,const Part& part,Ogre::SubEntity* entity,const Ogre::RenderOperation& operation) {
-    if(!operation.useIndexes || operation.operationType!=Ogre::RenderOperation::OT_TRIANGLE_LIST
-       || !operation.vertexData || !operation.indexData || operation.indexData->indexBuffer.isNull())throw std::runtime_error("Unsupported native draw kind");
-    Ogre::Mesh* mesh=reinterpret_cast<Ogre::Mesh*>(selected.mesh);
-    Ogre::SubMesh* submesh=entity->getSubMesh();
-    // Only the exact final resource's bind data is supported initially. A
-    // different (possibly software-skinned) stream is never skinned twice.
-    if(submesh!=reinterpret_cast<Ogre::SubMesh*>(part.mesh) || trackVertices(mesh,part.track)!=operation.vertexData)
-        throw std::runtime_error("Position domain unverified: drawn data differs from final bind resource");
-    const Ogre::VertexData& data=*operation.vertexData;
+struct PositionCopy {
+    HandPositionLayout layout;uintptr_t buffer;unsigned usage;bool shadow;
+    PositionCopy():buffer(0),usage(0),shadow(false){}
+};
+void copyPositions(const Ogre::VertexData& data,std::vector<HandGeometryPoint>& points,PositionCopy& info) {
     if(!data.vertexDeclaration || !data.vertexBufferBinding)throw std::runtime_error("Missing native vertex declaration/binding");
     const Ogre::VertexElement* position=findPosition(data.vertexDeclaration,Ogre::VES_POSITION,0);
     if(!position || elementType(position)!=Ogre::VET_FLOAT3)throw std::runtime_error("Position stream is not FLOAT3");
@@ -134,23 +116,42 @@ void measure(const Context& selected,const Part& part,Ogre::SubEntity* entity,co
                                  vertexStride(buffer),elementOffset(position),elementSize(position),layout))
         throw std::runtime_error("Position range/stride exceeds checked bounds");
     const bool shadow=bufferShadow(buffer);const unsigned usage=unsigned(bufferUsage(buffer));
-    if(bufferLocked(buffer) || ((usage&Ogre::HardwareBuffer::HBU_WRITE_ONLY) && !shadow))
-        throw std::runtime_error("Position buffer locked or WRITE_ONLY without readable shadow");
+    // Require a readable shadow and call only at the render boundary. The
+    // native D3D11 shadow is a system-memory D3D resource: READ_ONLY can still
+    // map its device context, so a mesh-loader callback is not a safe reader.
+    if(bufferLocked(buffer) || !shadow)
+        throw std::runtime_error("Position buffer locked or without readable shadow");
+    // Preserve virtual dispatch: D3D11HardwareVertexBuffer delegates reads to
+    // its owned implementation. Calling the exported HardwareBuffer::lock
+    // base directly instead reads the wrapper's unused, zero-filled shadow.
+    // The supported native readData override locks READ_ONLY, copies, unlocks.
+    std::vector<unsigned char> copied(layout.readBytes);
+    buffer->readData(layout.readOffset,layout.readBytes,&copied[0]);
+    if(!decodeHandPositions(copied,layout,points))throw std::runtime_error("Position copy contains invalid numbers");
+    info.layout=layout;info.buffer=reinterpret_cast<uintptr_t>(buffer);info.usage=usage;info.shadow=shadow;
+}
+void measure(const Context& selected,const Part& part,Ogre::SubEntity* entity,const Ogre::RenderOperation& operation) {
+    if(!operation.useIndexes || operation.operationType!=Ogre::RenderOperation::OT_TRIANGLE_LIST
+       || !operation.vertexData || !operation.indexData || operation.indexData->indexBuffer.isNull())throw std::runtime_error("Unsupported native draw kind");
+    Ogre::Mesh* mesh=reinterpret_cast<Ogre::Mesh*>(selected.mesh);
+    Ogre::SubMesh* submesh=entity->getSubMesh();
+    // Only the exact final resource's bind data is supported initially. A
+    // different (possibly software-skinned) stream is never skinned twice.
+    if(submesh!=reinterpret_cast<Ogre::SubMesh*>(part.mesh) || trackVertices(mesh,part.track)!=operation.vertexData)
+        throw std::runtime_error("Position domain unverified: drawn data differs from final bind resource");
+    PositionCopy info;std::vector<HandGeometryPoint> points;
+    copyPositions(*operation.vertexData,points,info);
+    const HandPositionLayout& layout=info.layout;
     const Ogre::IndexData& sourceIndices=*operation.indexData;
     Ogre::HardwareIndexBuffer* indexBuffer=sourceIndices.indexBuffer.getPointer();
     const size_t available=indexCount(indexBuffer);
     if(!sourceIndices.indexCount || sourceIndices.indexCount>600000 || sourceIndices.indexCount%3
        || sourceIndices.indexStart>available || sourceIndices.indexCount>available-sourceIndices.indexStart)
         throw std::runtime_error("Index range exceeds checked bounds");
-    // Allocate first, then hold the native read-only lock only for memcpy.
-    std::vector<unsigned char> copied(layout.readBytes);
-    {ReadLock lock(buffer);const void* bytes=lock.acquire(layout.readOffset,layout.readBytes);memcpy(&copied[0],bytes,layout.readBytes);lock.release();}
-    std::vector<HandGeometryPoint> points;
-    if(!decodeHandPositions(copied,layout,points))throw std::runtime_error("Position copy contains invalid numbers");
     std::vector<unsigned> indices(sourceIndices.indexCount);
     const Ogre::HardwareIndexBuffer::IndexType type=indexType(indexBuffer);
-    // This is the existing visibility observer's proven public virtual index
-    // read path; there is no DefaultHardwareBuffer cast or position readData.
+    // This is the existing visibility observer's public virtual read path;
+    // neither index nor position reads cast to a software buffer subtype.
     if(type==Ogre::HardwareIndexBuffer::IT_16BIT) {
         if(sourceIndices.indexStart>size_t(-1)/2)throw std::runtime_error("Index offset overflow");
         std::vector<unsigned short> packed(indices.size());indexBuffer->readData(sourceIndices.indexStart*2,packed.size()*2,&packed[0]);
@@ -178,7 +179,7 @@ void measure(const Context& selected,const Part& part,Ogre::SubEntity* entity,co
     char message[768];
     sprintf_s(message,"Native hand geometry: frame=%I64u character=%u,%u,%u,%u,%u body=0x%I64x mesh=0x%I64x submesh=%p track=%u position-buffer=%p first=%Iu vertices=%Iu indices=%Iu stride=%Iu offset=%Iu usage=%u shadow=%u domain=final-bind-model-native-units anatomy=unresolved",
         static_cast<unsigned __int64>(selected.frame),selected.character.type,selected.character.container,selected.character.containerSerial,selected.character.index,selected.character.serial,
-        static_cast<unsigned __int64>(selected.body),static_cast<unsigned __int64>(selected.mesh),submesh,unsigned(part.track),buffer,layout.first,layout.count,indices.size(),layout.stride,layout.offset,usage,shadow?1:0);log(message);
+        static_cast<unsigned __int64>(selected.body),static_cast<unsigned __int64>(selected.mesh),submesh,unsigned(part.track),reinterpret_cast<void*>(info.buffer),layout.first,layout.count,indices.size(),layout.stride,layout.offset,info.usage,info.shadow?1:0);log(message);
     for(unsigned side=0;side<2 && active();++side) {
         HandGeometrySummary summary;
         if(!summarizeHandGeometry(points,weights,indices,side,summary)) {
@@ -195,10 +196,36 @@ void measure(const Context& selected,const Part& part,Ogre::SubEntity* entity,co
 }
 void initializeRigHandGeometry(void (*logger)(const char*)) {
     stopRigHandGeometry();note=logger;char flag[8]={};
-    if(GetEnvironmentVariableA("OKVR_RIG_HAND_GEOMETRY",flag,sizeof(flag))!=1 || flag[0]!='1')return;
     try {if(!resolve()){log("Native hand geometry disabled: required public exports unavailable");return;}
+        InterlockedExchange(&readerReady,1);
+        if(GetEnvironmentVariableA("OKVR_RIG_HAND_GEOMETRY",flag,sizeof(flag))!=1 || flag[0]!='1')return;
         InterlockedExchange(&enabled,1);log("Native hand geometry enabled: read-only final-bind measurements, four bodies/64 submeshes maximum; no curl");
     }catch(...){InterlockedExchange(&enabled,0);log("Native hand geometry disabled: initialization failed");}
+}
+bool copyRigBindPositions(Ogre::Entity* body,unsigned short track,
+                          std::vector<HandGeometryPoint>& points,size_t& first) {
+    if(!body || !InterlockedCompareExchange(&readerReady,0,0))return false;
+    try {
+        Ogre::Mesh* mesh=borrowedMesh(body);if(!mesh)return false;
+        // Track zero names shared geometry; 1+ names an existing subentity.
+        // Reject an invalid track before asking the native resource for it.
+        if(track && size_t(track)>body->getNumSubEntities())return false;
+        Ogre::VertexData* data=trackVertices(mesh,track);if(!data)return false;
+        PositionCopy info;std::vector<HandGeometryPoint> copied;
+        copyPositions(*data,copied,info);points.swap(copied);first=info.layout.first;return true;
+    }catch(...){return false;}
+}
+bool copyRigBindStream(const Ogre::VertexData* data,unsigned short source,
+                       std::vector<unsigned char>& bytes,size_t& stride) {
+    if(!data || !InterlockedCompareExchange(&readerReady,0,0))return false;
+    try {
+        if(data->vertexStart || !data->vertexCount || data->vertexCount>100000 || !data->vertexBufferBinding || !bindingHas(data->vertexBufferBinding,source))return false;
+        const Ogre::HardwareVertexBufferSharedPtr& wrapper=bindingBuffer(data->vertexBufferBinding,source);
+        Ogre::HardwareVertexBuffer* buffer=vertexPointer(&wrapper);if(!buffer)return false;
+        const size_t width=vertexStride(buffer),count=vertexCount(buffer),size=bufferBytes(buffer);
+        if(count!=data->vertexCount || width<4 || width>4096 || count>size_t(8*1024*1024)/width || size!=count*width || bufferLocked(buffer) || !bufferShadow(buffer))return false;
+        std::vector<unsigned char> copied(size);buffer->readData(0,size,&copied[0]);bytes.swap(copied);stride=width;return true;
+    }catch(...){return false;}
 }
 void registerRigHandGeometry(uint64_t frame,const OkvrObjectKey& character,Ogre::Entity* body) {
     if(!active())return;
@@ -241,5 +268,5 @@ void observeRigHandGeometry(uint64_t frame,Ogre::SubEntity* entity,const Ogre::R
     }catch(const std::exception& error){char message[512];sprintf_s(message,"Native hand geometry unsupported: frame=%I64u body=0x%I64x mesh=0x%I64x submesh=0x%I64x reason=%.240s anatomy=unresolved",static_cast<unsigned __int64>(frame),static_cast<unsigned __int64>(selected.body),static_cast<unsigned __int64>(selected.mesh),static_cast<unsigned __int64>(part.mesh),error.what());log(message);}
     catch(...){InterlockedExchange(&enabled,0);log("Native hand geometry disabled: native access failed; original draw preserved");}
 }
-void stopRigHandGeometry(){InterlockedExchange(&enabled,0);Guard guard;context=Context();attempted.clear();bodies.clear();limitLogged=false;}
+void stopRigHandGeometry(){InterlockedExchange(&enabled,0);InterlockedExchange(&readerReady,0);Guard guard;context=Context();attempted.clear();bodies.clear();limitLogged=false;}
 }

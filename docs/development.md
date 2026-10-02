@@ -44,7 +44,9 @@ intrinsics from that header.
 | GPU stereo conversion | Both layers; samples, loads, dimensions, constants, packed semantics, rasterizer input collisions, transforms and depth occlusion | Loaded-game lighting and geometry defects under investigation; D3D debug layer unavailable |
 | Owned HLSL corpus | 143/143 compilable programs transformed and created on D3D11 | Individual shader creation does not prove stage linkage or eye-correct deferred lighting |
 | UI interaction | Ray mapping, drag/cancel/scroll component tests; readable native menu pixels in both submitted eyes | Complete native menu and pointer interaction unproven |
-| Rig and equipped item | Native stock skeleton pose succeeds for both arms in a loaded game; identity and metadata paths compiled | Visible arm/grip/weapon acceptance pending; turret implementation incomplete |
+| Rig and equipped item | Both native arms and opt-in source-derived closure reviewed through sampled head/arm motion and sheath/redraw on the human-male Iron Club fixture | Other bodies, clothing, weapons, tracking recovery and complete lifecycle acceptance pending; turret implementation incomplete |
+| Eye camera | Final native eyelid landmark measured on the human-male fixture; matched both-eye comparison removes the prior torso-interior strip | Other bodies, appearance changes and physical headset acceptance unverified |
+| Native movement | Dimensionless input matches open-path distance; bounded wall refusal/slide, back-away and stopping observed | Doors, stairs, slopes, loss recovery, broad traversal and headset comfort remain unverified |
 
 The simulator input test requires the file-command protocol of the existing
 locally patched OpenXR-Simulator. Other runtimes can run the probe without
@@ -72,6 +74,19 @@ After building both modules, an authorized isolated run can use:
 .\scripts\check-game-run.ps1 -RuntimeManifest 'PATH\openxr_simulator.json'
 .\scripts\run-game.ps1 -RuntimeManifest 'PATH\openxr_simulator.json' -SkipLauncher -TestSave 'okvr-test-example'
 ```
+
+Staging prepares both DLLs, the INI and manifest together under
+`local/stage-history/`, checks the copied DLL hashes, and renames the previous
+files into a rollback archive before replacement. A failed replacement restores
+the prior set. It refuses to stage over an active isolated game; exited process
+entries do not keep a stopped session locked out. Successful staging and the
+active-process guard have been exercised locally. Staging does not launch the
+game, and retained archives remain private development artifacts.
+Initial `stage-game.ps1` preparation also rejects an active isolated game and
+requires both built modules before copying game files. It reuses the same paired
+transaction for its final module installation; rerunning setup does not bypass
+the module guard. Initial preparation leaves experimental stereo disabled;
+use `stage-build.ps1 -Stereo` explicitly for an authorized diagnostic run.
 
 Copy an owned save to that private name first. The launcher requests its normal
 load only after title-screen initialization; it does not generate desktop input.
@@ -104,16 +119,38 @@ log for native grip diagnosis. It is off by default and does not export geometry
 It also records public posture states, native Head/root height, cached eye height
 and appearance identity for measuring posture and body-replacement camera policy.
 The measured normal standing/stealth transition refreshes the complete native
-head anchor after a bounded observation window, then blends it over 300 ms.
+camera landmark after a bounded observation window, then blends it over 300 ms.
 Same-stance animation does not keep moving that anchor, and the XR reference
 is preserved so physical head movement remains independent. This policy does
 not cover prone/crawling, ragdoll, initial crouched anchoring or same-object
 proportion changes. Use the vanilla `okvr-test-vanilla-20260905` fixture for
 the retained local comparison; `okvr-test-20260904` is an older modded save.
 
-`-RigHandGeometry` is a separate, default-off read-only diagnostic. Its buffer
-math is tested, but native readback is unverified. It does not create hand
-closure, and C++ exception handling does not contain native ABI access faults.
+The eye landmark is measured once from the final morphed native eyelid region at
+the render boundary. Logs distinguish `authored-narrow-eyes-final-bind` from
+`head-bone-fallback`. Source membership, final topology, rigid Head weights and
+noncollapsed bounds must validate. Do not treat the fallback or success on one
+human-male fixture as support for every race or appearance. The factory callback
+must not read D3D11 vertex buffers on its loader thread.
+
+`-RigHandGeometry` is a separate, default-off read-only diagnostic. Native
+readback now reports nonzero final hand bounds for the measured fixture through
+the buffer's virtual `readData` path. It does not create hand closure, and C++
+exception handling does not contain native ABI access faults. `-RigHandCurl`
+enables the separate experimental closure candidate. The human-male Iron Club
+fixture passed paired-eye closure review through sampled head/arm motion,
+including reach clamping, and sheath/redraw. It stays off by default while broader
+body, clothing, weapon and tracking-recovery acceptance remains pending.
+
+`setDirectMovement` receives dimensionless direction and stick gain. Native
+movement multiplies it by `min(desiredSpeed, maxSpeed)` and its own timestep;
+passing velocity double-applies speed. The adapter uses
+`stickAmount * (sprint ? 1 : 0.55)` and retains the native speed-order, posture,
+stat, collision and simulation-time policies. The supplied squared movement
+cap is `(maxSpeed * gain * 0.2)^2`. Component fixtures cover gait, posture,
+unit conversion, cadence and invalid/overflow inputs. A bounded native open-path
+pulse agrees with expected displacement; it does not establish broad traversal.
+
 `-TurretAudit` enables one passive 30-second trace after two matching native
 updates identify the selected, occupied turret. It records at most 160 observations
 of native aim requests, readiness values, firing requests/results and reload

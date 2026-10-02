@@ -14,18 +14,22 @@ The [2026-10-01 reliability polish](polish-2026-10-01.md) adds connected body
 selection, snap/menu/combat recovery, scaled weapon contact and capture
 regressions plus a fresh synthetic simulator run. Both modules build and their
 fixtures pass. The [2026-10-02 native checkpoint](native-verification-2026-10-02.md)
-records a successful loaded game, both-eye captures, a 30-second wrist motion
-take and live wrist inspection. Camera/body visibility, hand closure and the
-90 Hz performance target currently fail. Full native game and physical headset
+records a successful loaded game, wrist and head motion takes, live wrist
+inspection, a measured human-male eye-camera correction and bounded native
+movement evidence. The prior torso-interior strip is corrected in that fixture.
+The atmosphere/fog correction passes the retained scene and sampled head sweep.
+Opt-in source-derived hand closure passes sampled head/arm motion and sheath/redraw
+on the human-male Iron Club fixture; broader closure remains unaccepted. Quiet timing samples do not
+establish sustained 90 Hz. Full native game and physical headset
 acceptance remain outstanding.
 
 | Feature | Required in-game evidence | Status |
 | --- | --- | --- |
-| Launch and compatibility | Hash-checked executable, loaded adapter, reversible VR mode | Unproven |
-| Stereo world | Final left/right images during head rotation, lean, walking; geometry, characters, lighting, water, particles and postprocessing present | Unproven |
-| Performance | One scene traversal, shared simulation/skinning work, actual CPU/GPU frame timings | Failed: retained 1280-by-720 sample approximately 42 Hz; native optimization comparison pending |
-| Locomotion | Head-relative analog movement, sprint, stop on focus/tracking loss, collision, posture and head-pivot snap turning | Unproven |
-| Hands and body | Left/right character-appropriate hands, limb visibility, attached weapons during independent head/hand motion | Unproven |
+| Launch and compatibility | Hash-checked executable, loaded adapter, reversible VR mode | Partial: paired staging, active-game guard and disposable-save launch observed; complete recovery/VR exit pending |
+| Stereo world | Final left/right images during head rotation, lean, walking; geometry, characters, lighting, water, particles and postprocessing present | Partial: fog correction passes matched pose and 119-pair/30.282-second head sweep without prior band; broader scene/weather coverage and continuous motion latency remain unproven |
+| Performance | One scene traversal, shared simulation/skinning work, actual CPU/GPU frame timings | Partial: quiet 1000-frame cycle mean 10.955 ms, p95 12.171 ms, p99 17.173 ms, maximum 54.550 ms; sustained 90 Hz and matched optimization attribution unproven |
+| Locomotion | Head-relative analog movement, sprint, stop on focus/tracking loss, collision, posture and head-pivot snap turning | Partial: corrected native gain matches open-path displacement; bounded wall refusal/slide, back-away and stop observed; doors, stairs, slopes, loss recovery and broad traversal pending |
+| Hands and body | Left/right character-appropriate hands, limb visibility, attached weapons during independent head/hand motion | Partial: human-male arms and opt-in Iron Club closure reviewed in separate sampled head/arm sweeps; broader bodies, clothing, tracking recovery and headset acceptance pending |
 | Equipped items | Resolve each equipped game item dynamically; retain its mesh/material and respond to inventory changes | Unproven |
 | All melee weapon families | Katana, sabre, hacker, heavy, polearm, blunt and martial arts; swing contact, target response, game damage rules and cooldown | Unproven |
 | Ranged weapons | Every installed personal ranged item uses its actual firing/ammunition/reload rules; test representative crossbows and modded variants | Unproven |
@@ -59,11 +63,11 @@ and their own recorded evidence.
 
 | Case | Native test and acceptance condition | Status |
 | --- | --- | --- |
-| Connected body and clothing | Look down, rotate the head and move both hands independently; shoulders, torso, pelvis, clothing and legs stay connected in both eyes, with head/hair excluded | Failed: torso/clothing interior crosses the camera; full native head-vector correction awaiting game verification |
+| Connected body and clothing | Look down, rotate the head and move both hands independently; shoulders, torso, pelvis, clothing and legs stay connected in both eyes, with head/hair excluded | Partial: measured eyelid landmark removes prior interior strip in matched human-male captures; deep-down view retains chest/clothing and sampled head/arm sweeps retain connected limbs; broader bodies and clothing remain unproven |
 | Complete shadow | Isolate the player silhouette on daylight ground and move each arm; recognizable native head, torso, clothing and limb shadows remain complete | Unproven |
-| Weapon contact and hand closure | Draw, hold, move head/hands independently, sheath, redraw and unequip; one correct item remains attached with convincing grip contact. Open fingers are a failure | Failed: drawn Iron Club attached with open fingers; stock skeletons lack articulated finger chains; authored mesh closure unknown |
-| Native posture with fixed HMD | Hold the applied XR head pose constant through native standing, stealth/crouch, legitimate prone and standing; measure Head/root height, cached baseline and public posture states before defining camera offsets | Unproven; posture camera contract unresolved |
-| Physical crouch | Keep native posture unchanged while lowering/restoring the XR head, then repeat during native crouch; camera displacement matches the measured intended policy without recentering or double counting | Unproven |
+| Weapon contact and hand closure | Draw, hold, move head/hands independently, sheath, redraw and unequip; one correct item remains attached with convincing grip contact. Open fingers are a failure | Partial experimental pass: default-off source-derived closure retains human-male Iron Club grip through 118-pair head and 100-pair arm sweeps, including reach clamping; sheath opens and redraw regrips. Baseline remains open; unequip, other bodies/weapons and tracking recovery pending. Visual closure does not establish combat readiness |
+| Native posture with fixed HMD | Hold the applied XR head pose constant through native standing, stealth/crouch, legitimate prone and standing; measure Head/root height, cached baseline and public posture states before defining camera offsets | Partial: authored-eye build measured standing/stealth/standing at 1.94235/1.12651/1.94289 m with fixed HMD; continuous transition take, prone/crawl and initial-crouch cases pending |
+| Physical crouch | Keep native posture unchanged while lowering/restoring the XR head, then repeat during native crouch; camera displacement matches the measured intended policy without recentering or double counting | Partial: simulated 0.4 m lowering/restoration during native sneak preserved the tracking origin with the authored eye; sustained and physical-headset acceptance pending |
 | Replacement and appearance changes | Replace body/skeleton with the same character handle, then separately edit proportions while object identities remain unchanged; baseline uses the resulting native body, and held snap deflection waits for neutral | Replacement identity covered by fixture; same-object proportions unresolved; native result unproven |
 | Per-hand recovery | Lose each controller during pointer drag, panel grip, shortcut and weapon action; recover with held buttons. Actions cancel without replay, then tracked neutral and a fresh press restore operation | Unproven |
 | Wrist reach clamp | Move the left hand through reachable and clamped poses while the head/right pointer move; HUD follows the same-frame solved wrist and clicks hit the visible surface without detachment | Partial: 30.078-second joined take includes 13 left clamp samples; both-eye review and clamped pointer/button transitions required |

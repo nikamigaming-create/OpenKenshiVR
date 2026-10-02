@@ -3,7 +3,15 @@
 param([Parameter(Mandatory=$true)][string]$GameDirectory)
 $ErrorActionPreference='Stop'
 $project=Split-Path $PSScriptRoot -Parent
-$stage=Join-Path $project 'local\game-run'
+$stage=[IO.Path]::GetFullPath((Join-Path $project 'local\game-run'))
+foreach($process in Get-Process -Name kenshi_x64,Kenshi_GOG_x64 -ErrorAction SilentlyContinue) {
+    if(!$process.HasExited -and $process.Path -and [IO.Path]::GetDirectoryName($process.Path) -eq $stage){throw 'Close the isolated game before preparing its installation'}
+}
+# Initial preparation also installs a complete pair through stage-build. Fail
+# before copying game files when either half of the built adapter is missing.
+foreach($name in @('OpenKenshiVR.dll','OpenKenshiVR_Game.dll')) {
+    if(!(Test-Path -LiteralPath (Join-Path $project "build\Release\$name") -PathType Leaf)){throw "Build is missing $name"}
+}
 $release=Join-Path $project '.deps\RE_Kenshi_v0.3.5_loose'
 $exe=Join-Path $GameDirectory 'kenshi_x64.exe'
 if ((Get-FileHash -LiteralPath $exe -Algorithm MD5).Hash -ne '8A03C256F0DA1555D9CCEB939B41530A') { throw 'Expected the supported Steam 1.0.68 executable' }
@@ -55,10 +63,9 @@ Plugin=Plugin_ParticleUniverse_x64
 Plugin=Plugin_Terrain_x64
 Plugin=OpenKenshiVR
 "@)
-Copy-Item -LiteralPath (Join-Path $project 'build\Release\OpenKenshiVR.dll') -Destination $stage -Force
-Copy-Item -LiteralPath (Join-Path $project 'config\OpenKenshiVR.ini') -Destination $stage -Force
-$adapter=Join-Path $project 'build\Release\OpenKenshiVR_Game.dll'
-if(Test-Path -LiteralPath $adapter) { Copy-Item -LiteralPath $adapter -Destination $stage -Force }
+# Reuse the guarded pair/config/manifest transaction instead of overwriting a
+# mapped module or leaving the previous adapter beside a newly copied host.
+& (Join-Path $PSScriptRoot 'stage-build.ps1')
 $manifest=@{game_source=$GameDirectory;test_directory=$stage;compatible_exe_md5=(Get-FileHash $compatible -Algorithm MD5).Hash;source_exe_sha256=(Get-FileHash $exe -Algorithm SHA256).Hash;game_assets='Junctions to owned data; do not write through them';save_location='Local test folder';autosave=$false}
 $manifest | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $stage 'stage-manifest.json')
 Write-Output "Staged isolated Kenshi test at $stage"

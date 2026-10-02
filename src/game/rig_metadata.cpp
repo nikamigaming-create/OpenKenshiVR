@@ -15,6 +15,7 @@
 #include <core/Functions.h>
 #include "rig_metadata.hpp"
 #include "rig_hand_geometry.hpp"
+#include "rig_eye_geometry.hpp"
 namespace okvr_game {
 namespace {
 void (*metadataLog)(const char*)=0;
@@ -101,6 +102,7 @@ void diagnosticFailed() {
 // Public SDK static method, exposed without changing the engine class layout.
 struct MetadataAppearanceManager : AppearanceManager {using AppearanceManager::createMorphedMesh;};
 Ogre::Entity* createMorphedObserved(const std::string& name,Ogre::Entity* source,GameData* appearance,bool shaved) {
+    RigEyeSource eyeSource;captureRigEyeSource(source,eyeSource);
     unsigned call=0;uintptr_t sourceMesh=0;
     if(active()) {
         bool limit=false;
@@ -111,6 +113,7 @@ Ogre::Entity* createMorphedObserved(const std::string& name,Ogre::Entity* source
     // Observe an existing native call exactly once; never invoke the factory
     // to manufacture a source resource or suppress native exceptions.
     Ogre::Entity* result=createMorphedOriginal(name,source,appearance,shaved);
+    retainRigEyeLandmark(eyeSource,result);
     if(call && active())try {
         const uintptr_t finalMesh=inventoryEntity(result,"final-after-morph",call);
         char message[384];sprintf_s(message,"Native mesh lineage: call=%u source-entity=%p source-mesh=0x%I64x final-entity=%p final-mesh=0x%I64x source-metadata-before-native-morph=1",call,source,static_cast<unsigned __int64>(sourceMesh),result,static_cast<unsigned __int64>(finalMesh));log(message);
@@ -132,12 +135,14 @@ bool resolveExports() {
 void initializeRigMetadata(void (*logger)(const char*)) {
     stopRigMetadata();metadataLog=logger;
     initializeRigHandGeometry(logger);
+    const bool eyeReady=initializeRigEyeGeometry(logger);
     char flag[8]={};const DWORD length=GetEnvironmentVariableA("OKVR_RIG_BONE_INVENTORY",flag,sizeof(flag));
-    if(length!=1 || flag[0]!='1')return;
+    const bool diagnostics=length==1 && flag[0]=='1';
+    if(!diagnostics && !eyeReady)return;
     try {
         if(!resolveExports()){log("Native mesh inventory disabled: required public OGRE exports unavailable");return;}
         if(!createMorphedOriginal && KenshiLib::AddHook(KenshiLib::GetRealAddress(&MetadataAppearanceManager::createMorphedMesh),createMorphedObserved,&createMorphedOriginal)!=KenshiLib::SUCCESS){log("Native mesh inventory disabled: native morph observation hook unavailable");return;}
-        InterlockedExchange(&enabled,1);log("Native mesh metadata enabled: original source before morph and final body; no geometry changes");
+        if(diagnostics){InterlockedExchange(&enabled,1);log("Native mesh metadata enabled: original source before morph and final body; no geometry changes");}
     }catch(...){diagnosticFailed();}
 }
 void inventoryRigMetadata(uint64_t frame,const OkvrObjectKey& character,Ogre::Entity* body) {
@@ -154,6 +159,7 @@ void inventoryRigMetadata(uint64_t frame,const OkvrObjectKey& character,Ogre::En
     }catch(...){diagnosticFailed();}
 }
 void stopRigMetadata() {
+    stopRigEyeGeometry();
     stopRigHandGeometry();
     InterlockedExchange(&enabled,0);MetadataGuard guard;
     inventoriedMeshes.clear();inventoriedBodies.clear();morphCalls=0;

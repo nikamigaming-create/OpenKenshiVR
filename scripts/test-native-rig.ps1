@@ -18,4 +18,9 @@ try {
     # game client, render window, device, input receiver or save file.
     & $output
     if($LASTEXITCODE -ne 0){throw "Native rig tests failed: $LASTEXITCODE"}
+    $gripOutput=Join-Path $project 'build\Release\okvr_native_grip_tests.exe'
+    & "$vc\VC\bin\x86_amd64\cl.exe" /nologo /MD /O2 /EHsc /DNDEBUG /D_ITERATOR_DEBUG_LEVEL=0 "/Fo$project\build\game-adapter\native_grip_tests.obj" "/Fe$gripOutput" "$project\tests\native_grip_tests.cpp" /link /MACHINE:X64 OgreMain_x64.lib
+    if($LASTEXITCODE -ne 0){throw 'Native grip test build failed'}
+    & $gripOutput
+    if($LASTEXITCODE -ne 0){throw "Native grip tests failed: $LASTEXITCODE"}
 } finally {$env:PATH=$oldPath;$env:INCLUDE=$oldInclude;$env:LIB=$oldLib}

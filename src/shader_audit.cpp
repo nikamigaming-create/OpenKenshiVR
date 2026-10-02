@@ -74,7 +74,7 @@ int wmain(int argc,wchar_t** argv) {
                     // This audit creates shaders independently; real draws
                     // must use the producing GS binding, as the GPU tests do.
                     const bool lighting=okvr::isDeferredLightingProgram(fields[0]);
-                    auto transformed=okvr::makeStereoPixelShader(code->GetBufferPointer(),code->GetBufferSize(),{31,0},lighting,lighting);
+                    auto transformed=okvr::makeStereoPixelShader(code->GetBufferPointer(),code->GetBufferSize(),{31,0},lighting,lighting,okvr::isAtmosphereFogProgram(fields[0]));
                     ComPtr<ID3D11PixelShader> ps;hr=device->CreatePixelShader(transformed.bytecode.data(),transformed.bytecode.size(),nullptr,&ps);
                     report<<",\"arraySlots\":"<<transformed.arraySlots;
                 }

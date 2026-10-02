@@ -6,13 +6,19 @@ import hashlib
 import json
 from pathlib import Path
 import zipfile
-from source_policy import ROOT, audit_archive, audit_files, git, tracked_files
+from source_policy import ROOT, allowed_path, audit_archive, audit_files, git, tracked_files
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('output', type=Path)
 args = parser.parse_args()
 if git('diff', '--name-only', 'HEAD', '--').strip():
     raise SystemExit('Commit source changes before packaging their exact revision.')
+untracked_source = [name.decode('utf-8') for name in
+                    git('ls-files', '--others', '--exclude-standard', '-z').split(b'\0')
+                    if name and allowed_path(name.decode('utf-8'))]
+if untracked_source:
+    raise SystemExit('Add and commit intended source before packaging; untracked release paths: '
+                     + ', '.join(sorted(untracked_source)))
 revision = git('rev-parse', 'HEAD').decode().strip()
 files = tracked_files(revision)
 audit_files(files)

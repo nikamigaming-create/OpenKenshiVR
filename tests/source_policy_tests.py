@@ -138,6 +138,66 @@ class SourcePolicyTests(unittest.TestCase):
                 audit_archive(stream)
 
 
+class SourcePackagingTests(unittest.TestCase):
+    """Exercise the real packager against a disposable synthetic Git checkout."""
+
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory(prefix='okvr-package-test-')
+        self.addCleanup(self.temporary.cleanup)
+        self.root = Path(self.temporary.name)
+        (self.root / 'tools').mkdir()
+        for name in ('source_policy.py', 'package_source.py'):
+            shutil.copyfile(ROOT / 'tools' / name, self.root / 'tools' / name)
+        for name in ('LICENSE', 'THIRD_PARTY.md', 'README.md'):
+            (self.root / name).write_text('Synthetic release fixture\n', encoding='utf-8')
+        (self.root / '.gitignore').write_text('local/\ndist/\n__pycache__/\n', encoding='utf-8')
+        self.git('init', '-q')
+        self.git('add', '.')
+        self.git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
+                 'commit', '-qm', 'Synthetic fixture')
+
+    def git(self, *args):
+        subprocess.run(['git', '-C', str(self.root), *args], check=True,
+                       stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+
+    def package(self):
+        return subprocess.run([sys.executable, str(self.root / 'tools' / 'package_source.py'),
+                               'dist/source.zip'], cwd=self.root,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              text=True, timeout=30)
+
+    def test_untracked_release_source_cannot_be_silently_omitted(self):
+        source = self.root / 'src' / 'new_adapter.cpp'
+        source.parent.mkdir()
+        source.write_text('// SPDX-License-Identifier: GPL-3.0-or-later\nint fixture;\n', encoding='utf-8')
+        result = self.package()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('untracked release paths: src/new_adapter.cpp', result.stderr)
+        self.assertFalse((self.root / 'dist' / 'source.zip').exists())
+
+    def test_ignored_private_evidence_is_excluded_and_committed_source_is_included(self):
+        private = self.root / 'local' / 'private.txt'
+        private.parent.mkdir()
+        private.write_text('Synthetic private evidence', encoding='utf-8')
+        source = self.root / 'src' / 'new_adapter.cpp'
+        source.parent.mkdir()
+        source.write_text('// SPDX-License-Identifier: GPL-3.0-or-later\nint fixture;\n', encoding='utf-8')
+        self.git('add', 'src/new_adapter.cpp')
+        self.git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
+                 'commit', '-qm', 'Add fixture source')
+        result = self.package()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        with zipfile.ZipFile(self.root / 'dist' / 'source.zip') as archive:
+            self.assertIn('src/new_adapter.cpp', archive.namelist())
+            self.assertFalse(any(name.startswith('local/') for name in archive.namelist()))
+            manifest = json.loads(archive.read('SOURCE-MANIFEST.json'))
+            self.assertEqual(next(item for item in manifest['files']
+                                  if item['path'] == 'src/new_adapter.cpp')['sha256'],
+                             hashlib.sha256(subprocess.check_output(
+                                 ['git', '-C', str(self.root), 'show',
+                                  'HEAD:src/new_adapter.cpp'])).hexdigest())
+
+
 @unittest.skipUnless(os.name == 'nt' and (shutil.which('pwsh') or shutil.which('powershell')),
                      'launch workflow fixtures require Windows PowerShell')
 class LaunchWorkflowTests(unittest.TestCase):
@@ -149,7 +209,7 @@ class LaunchWorkflowTests(unittest.TestCase):
         self.root = Path(self.temporary.name)
         scripts = self.root / 'scripts'
         scripts.mkdir()
-        for name in ('run-game.ps1', 'run-simulator.ps1'):
+        for name in ('run-game.ps1', 'run-simulator.ps1', 'stage-game.ps1', 'stage-build.ps1'):
             source = (ROOT / 'scripts' / name).read_text(encoding='utf-8-sig')
             if name == 'run-simulator.ps1':
                 source = source.replace('build\\Release\\okvr_probe.exe', 'build\\Release\\mock-probe.ps1')
@@ -223,6 +283,78 @@ catch { if($_.Exception.Message -notlike 'Choose either*') { throw } }
 try { & ./scripts/run-game.ps1 -RuntimeManifest ./runtime.json -UseSystemRuntime; throw 'Expected runtime conflict failure.' }
 catch { if($_.Exception.Message -notlike 'Choose either -RuntimeManifest*') { throw } }
 if(Test-Path ./local/game-run/captures) { throw 'Conflict wrote run output.' }
+""")
+
+    def staging_fixture(self):
+        game = self.root / 'owned-game'
+        game.mkdir()
+        for name in ('kenshi_x64.exe', 'resources.cfg', 'controls.cfg', 'currentVersion.txt',
+                     'steam_appid.txt', 'settings.cfg', 'kenshi.cfg'):
+            (game / name).write_text('Synthetic source ' + name, encoding='utf-8')
+        for name in ('data', 'locale', 'dependencies'):
+            (game / name).mkdir()
+        release = self.root / '.deps' / 'RE_Kenshi_v0.3.5_loose' / 'install'
+        release.mkdir(parents=True)
+        for name in ('RE_Kenshi.dll', 'KenshiLib.dll', 'CompressToolsLib.dll'):
+            (release / name).write_text('Synthetic dependency', encoding='utf-8')
+        (release / 'RE_Kenshi').mkdir()
+        built = self.root / 'build' / 'Release'
+        built.mkdir(parents=True)
+        for name in ('OpenKenshiVR.dll', 'OpenKenshiVR_Game.dll'):
+            (built / name).write_text('Synthetic new ' + name, encoding='utf-8')
+            (self.root / 'local' / 'game-run' / name).write_text('Synthetic previous ' + name,
+                                                               encoding='utf-8')
+        (self.root / 'config').mkdir()
+        (self.root / 'config' / 'OpenKenshiVR.ini').write_text(
+            '# SPDX-License-Identifier: GPL-3.0-or-later\nexperimental_stereo=0\n', encoding='utf-8')
+        return r"""
+function Get-FileHash {
+    param($LiteralPath,$Path,$Algorithm)
+    $target=if($LiteralPath){$LiteralPath}else{$Path}
+    if([IO.Path]::GetFileName($target) -eq 'kenshi_x64.exe') {
+        if($target -like '*owned-game*'){[pscustomobject]@{Hash='8A03C256F0DA1555D9CCEB939B41530A'}}
+        else{[pscustomobject]@{Hash='DF4A5A7EF8A29DEB24B70E7B7F4A222A'}}
+    }else{Microsoft.PowerShell.Utility\Get-FileHash -LiteralPath $target -Algorithm $Algorithm}
+}
+"""
+
+    def test_initial_staging_rejects_active_game_before_writes(self):
+        harness = self.staging_fixture()
+        self.run_fixture(harness + """
+$stage=(Resolve-Path ./local/game-run).Path
+function Get-Process { [pscustomobject]@{HasExited=$false;Path=(Join-Path $stage 'kenshi_x64.exe')} }
+try { & ./scripts/stage-game.ps1 -GameDirectory (Resolve-Path ./owned-game).Path; throw 'Expected active-game rejection.' }
+catch { if($_.Exception.Message -notlike 'Close the isolated game*'){throw} }
+if(Test-Path ./local/game-run/resources.cfg){throw 'Rejected staging wrote game configuration.'}
+if(Test-Path ./local/stage-history){throw 'Rejected staging created a transaction.'}
+if((Get-Content ./local/game-run/OpenKenshiVR.dll -Raw) -notlike 'Synthetic previous*'){throw 'Rejected staging replaced a module.'}
+""")
+
+    def test_initial_staging_reuses_complete_pair_and_ignores_exited_process(self):
+        harness = self.staging_fixture()
+        self.run_fixture(harness + """
+$stage=(Resolve-Path ./local/game-run).Path
+function Get-Process { [pscustomobject]@{HasExited=$true;Path=(Join-Path $stage 'kenshi_x64.exe')} }
+& ./scripts/stage-game.ps1 -GameDirectory (Resolve-Path ./owned-game).Path
+$manifest=Get-Content ./local/game-run/build-manifest.json -Raw | ConvertFrom-Json
+if($manifest.modules.Count -ne 2 -or $manifest.experimental_stereo){throw 'Initial staging did not produce the default paired manifest.'}
+foreach($record in $manifest.modules) {
+    $target=Join-Path $stage $record.file
+    if((Get-Content -LiteralPath $target -Raw) -notlike 'Synthetic new*'){throw 'A previous module survived paired staging.'}
+    if((Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash -ne $record.sha256){throw 'Installed module differs from paired manifest.'}
+}
+$previous=@(Get-ChildItem ./local/stage-history -Directory | ForEach-Object {Join-Path $_.FullName 'previous/OpenKenshiVR_Game.dll'})
+if($previous.Count -ne 1 -or (Get-Content -LiteralPath $previous[0] -Raw) -notlike 'Synthetic previous*'){throw 'Prior adapter was not retained for rollback.'}
+""")
+
+    def test_initial_staging_requires_both_modules_before_writes(self):
+        harness = self.staging_fixture()
+        (self.root / 'build' / 'Release' / 'OpenKenshiVR_Game.dll').unlink()
+        self.run_fixture(harness + """
+function Get-Process {}
+try { & ./scripts/stage-game.ps1 -GameDirectory (Resolve-Path ./owned-game).Path; throw 'Expected missing-pair rejection.' }
+catch { if($_.Exception.Message -ne 'Build is missing OpenKenshiVR_Game.dll'){throw} }
+if(Test-Path ./local/game-run/resources.cfg){throw 'Incomplete pair wrote game configuration.'}
 """)
 
     def simulator_fixture(self, mode):

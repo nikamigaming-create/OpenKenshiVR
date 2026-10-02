@@ -17,6 +17,7 @@ jobs:
       - run: python3 tools/source_policy.py --history
       - run: python3 tests/source_policy_tests.py
       - run: python3 tests/capture_motion_tests.py
+      - run: python3 tests/candidate_package_tests.py
       - run: python3 tools/package_source.py dist/OpenKenshiVR-source.zip
   windows:
     runs-on: windows-2022
@@ -33,3 +34,5 @@ jobs:
         run: python tests/source_policy_tests.py
       - name: Verify motion recorder lineage and failure recovery
         run: python tests/capture_motion_tests.py
+      - name: Verify experimental candidate receipts, manifests and source boundaries
+        run: python tests/candidate_package_tests.py
