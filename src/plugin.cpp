@@ -48,6 +48,7 @@ struct State {
     OkvrGameStop gameStop{};
     bool gameReady{},gameAttempted{};
     OkvrGameState gameState{};
+    OkvrPackState packState{};
     std::unique_ptr<StereoRenderer> stereo;
     XrHost xr;
     bool experimentalStereo=false,xrAttempted=false,xrFrame=false,gpuFrame=false,mainWorkspace=false,referenceValid=false;
@@ -242,8 +243,10 @@ void fillInput(OkvrFrameInput& input) {
     input.active=s.lastFramePresented && input.focused;
     const float seconds=s.previousInputTime && s.xr.predictedTime()>s.previousInputTime?float(s.xr.predictedTime()-s.previousInputTime)*1e-9f:0.f;s.previousInputTime=s.xr.predictedTime();
     s.ui.syncInteraction(s.gameState,input);
-    for(auto& p:s.ui.panels)p.second.surface.visible=p.second.surface.visible && s.uiReady && s.stereo->uiSurfaceReady(p.first);
+    for(auto& p:s.ui.panels)p.second.surface.visible=p.second.surface.visible && s.uiReady && s.stereo->uiSurfaceReady(p.second.surface.captureId);
     s.ui.input(input,seconds);
+    if(s.ui.pulse)s.xr.haptic(s.ui.pulseHand,s.ui.carryChange?.65f:.35f,
+        s.ui.carryChange?(s.ui.carryOn?.14f:.065f):.032f);
     s.frameInput=input;
 }
 void beginRenderer() {
@@ -291,14 +294,15 @@ void finishRenderer() {
             // Resource transfer is GPU-only. This is one array copy into XR,
             // plus one eye copied to the desktop mirror, not zero copy.
             selectStereoRenderer(nullptr,nullptr);
-            s.uiReady=s.stereo->uiReady();
+            s.uiReady=s.stereo->uiReady() || s.ui.panels.count(OKVR_WRIST_ID)!=0;
             if(s.uiReady) {
                 Mat4 eyeVP[2];for(unsigned i=0;i<2;++i) eyeVP[i]=multiply(projection(s.xr.eye(i).fov,.03f,s.frameFar,true),view(s.xr.eye(i).pose));
                 // Join this image's native solved wrist to its XR sample;
                 // interaction used fresh aim against the last rendered HUD.
                 s.ui.syncRender(s.gameState,s.frameInput);
                 std::vector<UiDraw> panels;
-                for(const auto& p:s.ui.panels)panels.push_back({p.second.surface,p.first==s.ui.target?s.ui.pointer:UiPointerResult{}});
+                for(const auto& p:s.ui.panels)panels.push_back({p.second.surface,p.first==s.ui.target?s.ui.pointer:UiPointerResult{},p.second.custom()?&p.second.art:nullptr});
+                if(s.ui.loose.visible)panels.push_back({s.ui.loose,{}});
                 s.stereo->compositeUi(eyes,eyeVP,panels);
                 // Match compositeOne's inclusion policy and reverse color-pass
                 // order, including this image's solved/expanded wrist. Count
@@ -319,7 +323,7 @@ void finishRenderer() {
     if(s.measureTiming)s.timing.closeGpu(s.context.Get());
     s.xr.end();
     if(s.measureTiming)s.timing.end(s.context.Get(),s.gameState.inGame && !s.gameState.loading,s.lastFramePresented);
-    if(submittedEyes)captureEyeImages(s.context.Get(),submittedEyes,s.frames,s.xr.submittedFrames(),s.frameInput,s.gameState,renderedSurfaces,renderedSurfaceCount);
+    if(submittedEyes)captureEyeImages(s.context.Get(),submittedEyes,s.frames,s.xr.submittedFrames(),s.frameInput,s.gameState,renderedSurfaces,renderedSurfaceCount,s.stereo->stats().gearDepth);
 }
 void managerHook(void* manager) {
     auto& s=*state;
@@ -336,7 +340,7 @@ void managerHook(void* manager) {
             }
             OkvrFrameInput input{}; input.size=sizeof(input); input.abi=OKVR_GAME_ABI; input.frameId=s.frames;
             fillInput(input);
-            s.gameState={};s.gameState.size=sizeof(s.gameState);
+            s.gameState={};s.gameState.size=sizeof(s.gameState);s.gameState.pack=&s.packState;
             if(s.gameBegin(&input,&s.gameState)!=1) s.gameState.ready=0;
             if(s.measureTiming)s.timing.openGpu(s.context.Get());
             beginRenderer();

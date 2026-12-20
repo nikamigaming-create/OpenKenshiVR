@@ -1,76 +1,155 @@
-# Spatial native UI
+# Spatial equipment and controls
 
-The requested layout puts Kenshi's bottom HUD on the left forearm. Inventory,
-stats, dialogue and other native windows appear as separate panels in front of
-the player. Floating panels retain their world position until the native window
-closes. B does not dismiss them.
+## Getting started
 
-The right controller points at the left-arm display. Either controller can point
-at floating windows. Trigger operates native widgets, including item dragging;
-primary performs the contextual mouse action. Grip moves a floating panel in
-position and orientation; releasing it anchors the panel at that location.
-Native X/Y inventory and stats shortcuts remain available. Dialogue shortcuts
-are consumed by dialogue rather than also opening a menu.
-Outside dialogue, right stick click toggles native pause. B draws or sheathes
-an owned equipped weapon when gameplay owns the input.
-The forearm mount is always left-handed. Its hover and click ownership both
-belong to the right controller; the left controller cannot click its own mount.
-Losing the left-arm pose hides the display and releases any held widget action.
-To read the HUD more closely, point the right controller at it and squeeze the
-left grip. Hold to enlarge the display; release to return it to forearm size.
-The enlarged display keeps its orientation and native controls. Looking away
-with the pointer while holding the grip leaves it enlarged until release.
-Native inventory, dialogue and pause shortcuts do not also fire while a pointer
-owns the UI interaction.
-Draw intent survives dropped or stale UI packets; combat and locomotion input
-still cancel immediately through their existing freshness checks. Explicit
-sheathing, equipment removal, changed character, lost controller tracking or
-lost XR focus ends that intent. A temporary model rebuild does not sheathe it.
+Raise either forearm and look at it. Use the other hand to point and press
+the trigger. The cuff wraps around the forearm between the solved wrist
+and elbow. The two sides have different controls.
+
+| Where | Action |
+| --- | --- |
+| Blood dial | Open character stats |
+| Food dial | Show or hide the original HUD, including squad selection |
+| Reverse of either cuff | Turn the arm over for Home, Pack, Book and Pause or Play |
+| At either shoulder | Start a fresh grip on that side and pull the backpack forward |
+| At your chest | Grip and pull out the field journal with either hand |
+| On a loose panel, book or bag | Grip to move and turn it, tilt the same stick vertically to resize, release to pin |
+| While gripping | Tap A on the right or X on the left to carry the object as you move and turn. Tap again to pin |
+| Home or the journal's Recall windows | Bring the workspace back into reach, restoring default size and clearing carry |
+
+Keep pointing at a cuff and squeeze the grip on the arm wearing it for a
+more detailed reading. Release to finish. Wider exit angles keep the controls
+active while you point. Lowering the arm or looking away disarms the controls
+while the leather stays on the forearm. Neither hand can operate its own cuff.
+
+Use the journal's tabs to switch sections or turn the pages at the bottom corners. It
+reports live blood, hunger, limb condition and pause state. The rig spread
+enables either cuff independently, changes reach and height, and switches
+the book between carried and pinned. The choices last for the session.
+If both cuffs are off, pull the book from the chest to bring them back.
+
+## Packing
+
+1. Pull the pack from your shoulder, or open it with Pack, X or a fresh
+   squeeze near your left hip. Hold the side loop or release the grip to pin
+   the bag where you can reach it. You can steady a pinned bag by squeezing
+   either loop again. Use the other hand to pack while you hold or turn it.
+   The same two-handed grip works for reading and turning the journal pages.
+2. With a backpack equipped, its contents open on the right and the
+   character's personal inventory on the left. Gear shows the worn slots.
+   Without an equipped bag, the right side holds personal inventory.
+   The case itself never adds storage to a character.
+3. Touch a piece of gear or its retaining loop with either hand and hold
+   the trigger to lift it. You can also point from a distance. The lining
+   shows its occupied cells. The label gives the name, quantity and
+   width × height. Grip moves the bag itself.
+4. Move the object over the destination. The preview follows the end you
+   picked up, even across differently sized compartments. Green **Fits**
+   or **Stack** allows release. Amber **Return** leaves the source intact.
+   Red explains a collision, boundary, slot, lock or capacity problem.
+   If you picked it up by touch, bring your fingers back to the lining
+   to place it. If you picked it up by pointing, keep using the pointer.
+   Release outside, or press the same hand's primary button to cancel.
+5. To go straight from a backpack to worn equipment, keep holding the
+   trigger and aim at **Gear** for about half a second. The line fills,
+   the flap turns and the item stays in hand. Aim at **Bag** to go back.
+   This works even when the personal inventory is full. Move off the tab
+   before turning again. Releasing on the tab cancels the move.
+6. Use Stow to close the inventory. Full Menu exposes the original window
+   for inspection and context actions. Pull at a shoulder to restore the bag.
+   Use the 3D compartments for moves. XR left-click pickup of the selected
+   character's desktop inventory icons is suppressed because Kenshi can
+   resolve a desktop drag using an unrelated mouse position.
+
+Every item uses Kenshi's original orientation and rectangular footprint,
+including the empty space around an irregular mesh. An 8 × 2 sword needs
+two complete adjacent rows in an eight-cell-wide bag. The thickness of
+the rendered objects gives depth cues without creating a second layer of
+capacity. The grip keeps the object at its pickup size during the transfer.
+Tally tabs show the exact quantity. Up to three offset models represent a
+stack. Only whole stacks move. A merge needs a single compatible stack
+with space for the entire quantity. There is no automatic repacking,
+splitting or distribution across multiple stacks.
+
+### Other controls
+
+The left hip estimate uses the headset, 54–94 cm below the eyes, 12–48 cm
+left, between 19 cm behind and 23 cm ahead. It can miss while looking over
+your shoulder. Release before squeezing again. Tracking loss, held entry,
+dialogue, modal screens and an active UI interaction suppress this shortcut.
+
+Native windows open on a tilted plane 47 cm below the eyes and 86 cm ahead
+at the middle setting. Looking down does not pitch them into the floor.
+The journal and pack start closer. Pinned objects have world positions.
+Carried objects follow your tracking origin through movement and snap turns
+while your head remains free. Title and loading screens retain their
+full-size panel. Either pointer can operate other native windows. Trigger
+presses a widget and primary performs its contextual action.
+
+Y opens stats. Dialogue keeps its shortcuts. Outside dialogue the right
+stick click toggles pause. B draws or sheathes an owned equipped weapon
+when gameplay owns input. Idle equipment and windows allow locomotion.
+A pointer on a control or an active manipulation reserves the interaction.
+Draw intent survives stale UI packets. Combat and movement still use their
+freshness checks. Sheathing, removing equipment, changing characters,
+losing tracking or losing focus clears draw intent.
 
 ## Implementation
 
-The VC100 adapter identifies visible MyGUI roots and publishes bounded, pointer-free
-surface descriptions across bridge ABI 10. The bottom HUD root receives its own
-layer node so it can be captured separately from other shared-layer widgets.
-Per-node draw scopes select independent GPU textures. Each native draw is issued
-once. Cropped panels use a separate stereo UI depth pass followed by a color
-pass, each drawing six vertices into both final eyes. The nearest panel rectangle
-wins, matching geometric pointer selection even when creation IDs have the
-opposite order. Overlap and moving a farther panel in front have GPU regression
-coverage in both eyes. The native world still has one stereo traversal.
-Capture targets are reused and retired after inactivity.
-No CPU image transfer is used except explicitly requested diagnostic capture.
-Drag previews and tooltips use their owning panel's pixel scale and placement.
-The drag icon's position comes from the VR hit rather than the game's desktop
-mouse sample; its texture remains the native item image.
+Bridge ABI 11 publishes the selected character, vitals, native surfaces
+and a revisioned inventory snapshot. The host owns the snapshot storage.
+Record keys, quantities, section sizes, exact cells, compatible slots and
+eligible stack targets come from the game thread. Equipping a backpack
+adds the container's own sections even with its child window closed.
+Unsupported layouts (over 24 sections, 512 items or 64 cells on either
+axis) disable physical moves. Models and images are read locally from
+the installation's data and mod mounts. The bounded OGRE reader uses
+triangle lists, positions and UVs. Supported DXT1, DXT3 and DXT5 diffuse
+maps use their smaller mips. Missing or unsupported assets use a matte
+tint or solid stand-in with the same footprint.
 
-Pointer coordinates map through each crop into the game's native widget space.
-Hit testing is restricted to the chosen root, allowing two windows that overlap
-in native screen coordinates to be operated independently in 3D. A continuous
-item drag retains its controller and mouse capture when entering another panel.
-Lost tracking, focus, stale input or closed windows release owned input. No OS
-mouse or keyboard injection is used.
+Leather loops follow the packed model at each attachment point. Their
+shape comes from a cross section through the item or pile. The keeper
+releases as you lift the item and refits at the destination.
 
-Floating transforms are stored in absolute game coordinates. They are converted
-back into tracking space using the current render frame's origin. The left-arm
-display joins the current image, input and native wrist publication. Its pose
-uses the solved wrist and the original calibrated controller wrist reference,
-captured before two-hand support and arm clamping, to preserve the grip mount's
-axis calibration while following the rendered hand. Missing or malformed source
-poses hide the display; they cannot fall back to a raw or previous render pose.
-Interaction uses fresh right-controller aim against the last rendered display
-surface, pose and physical extent, and waits for valid publication before
-accepting wrist hits. Inspection changes the width from 0.34m to 0.8m for the
-next rendered image without moving the mount or changing the native crop.
-The left grip must begin with valid tracking and a fresh squeeze while the
-right ray hovers the display. Held recovery, an existing drag, floating windows
-and loss of focus or the HUD-arm pose cannot start or retain inspection. Each hand
-requires tracked neutral before held buttons or grip can recover after tracking
-loss. The mount offset is a calibration value; it is not evidence that the
-current arm mesh is correct.
-An idle HUD or open inventory does not block walking. Pointing at or manipulating
-UI temporarily reserves the relevant actions; dialogue and modal game states
-retain their normal restrictions.
+The selected native item stays in inventory while its mesh is in hand.
+A valid release submits one exact-coordinate request. The adapter checks
+the window, owner, item handle, revision, slots, current occupants,
+tracking, focus and modal state again before calling native inventory
+operations. An unexpected insertion failure attempts to restore the
+original cell. A changed inventory cancels an in-flight gesture.
+The 3D path never picks up a desktop mouse item.
+
+A cuff uses the calibrated controller-to-wrist transform applied to the
+current solved native hand. Two weighted cross-sections of the morphed
+body provide offsets, taper and compression. Unsupported proportions
+fall back to the bone fit. Losing a required pose hides the cuff. Fresh
+aim uses the last rendered geometry and requires a neutral sample after
+tracking returns. The book, cuff and bag share draw and hit triangles.
+Full-resolution stereo scene depth, when available, lets nearer hands
+and scenery cover physical gear in each eye.
+
+MyGUI roots retain separate draw scopes and GPU captures. Native input is
+restricted to the chosen root and its crop. A continuous native drag keeps
+its controller and capture across eligible windows. Lost tracking, focus,
+stale data or a closed window releases the input. No OS mouse or keyboard
+injection is involved. A stereo depth prepass resolves overlapping surfaces.
+The world still renders in one traversal. Explicit diagnostic captures
+read back the final eyes.
+
+## Verification plan
+
+| Check | Required evidence | Rejection case |
+| --- | --- | --- |
+| Presentation | Both final eyes show world, readable readings, four distinct keys and the forearm over a 10 second motion sequence | Blank, mirrored or duplicated image, detached panel |
+| Interaction | Compare hover, press and release in both eyes for each command, including reopen | Held trigger repeats, cursor selects adjacent key, native click leaks |
+| Time | Pause, move the pointer, resume and confirm advancing XR frames and the paused flag | Frozen cursor or stale state |
+| Recovery | Lower, raise, inspect and release the cuff, then repeat while moving the head and hands | Flicker, stale pose, self-click or retained capture |
+| Packing | Attempt a collision, merge a bundle, then place fabric in the same cells with the other hand | Lost or duplicated items, shifted placement, a change on invalid release |
+| Flaps | Hold a weapon over Gear, place it in its slot, then reverse through Bag | Premature drop, resize, repeated page turn or intermediate placement |
+| Hand contact | Lift at the material, withdraw and release while pointing at a clear space, then repeat with the hand on the destination | A distance ray takes over a contact lift or drops through the canvas |
+| Equipment | Check the loops, both sides of each cuff and the loose item in the palm while turning | Separate mount, accidental activation, missing depth |
+| Ergonomics | Physical headset, both controllers, near and far reach | Uncomfortable scale, unreadable text or misaligned ray |
 
 ## Verification boundary
 
@@ -87,8 +166,7 @@ The author's [Kenshi VR Mod trailer](https://www.youtube.com/watch?v=cn_Zv_rzUpE
 was visually sampled in the browser. Around 0:15 it shows native inventory and
 loot grids with the bottom HUD; around 0:25, construction geometry; around 0:50
 to 1:05, melee encounters with a visible blade and simple hand geometry. These
-samples do not prove every weapon or interaction works. The arm layout above
-is the user's requested design, rather than a claim about the trailer.
+samples do not prove every weapon or interaction works. The fitted equipment described here is original to this project.
 
 The [author's mod page](https://www.nexusmods.com/kenshi/mods/2114) describes
 controller UI and physical melee and lists limitations, including ranged

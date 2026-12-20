@@ -11,5 +11,5 @@ struct UiSurface;
 // exact image, in color-pass order; they never come from a preceding frame.
 void captureEyeImages(ID3D11DeviceContext* context,ID3D11Texture2D* eyes,
                       uint64_t frame,uint64_t submitted,const OkvrFrameInput& input,const OkvrGameState& game,
-                      const UiSurface* renderedSurfaces=nullptr,unsigned renderedSurfaceCount=0) noexcept;
+                      const UiSurface* renderedSurfaces=nullptr,unsigned renderedSurfaceCount=0,bool gearDepth=false) noexcept;
 }

@@ -460,6 +460,43 @@ int main(int argc,char** argv) {
         g.renderer->compositeUi(finalEyes,eyes,std::vector<okvr::UiDraw>{{invalidPose,{}},{invalidPixels,{}},{invalidCrop,{}},{rightPanel,{}}});
         if(g.intercepted)okvr::selectStereoRenderer(g.context.Get(),g.renderer.get());
         for(unsigned eye=0;eye<2;++eye)g.expect(geometry,eye,16,16,0xffff0000,"Invalid UI surfaces cannot obscure valid panels in either eye");
+        // The full-screen world surface is closer than this physical object.
+        // Its actual geometry should obscure the object but not a flat menu.
+        auto prop=panel;prop.id=prop.captureId=OKVR_WRIST_ID;
+        prop.shape=okvr::Shape::LeftCuff;prop.heightMeters=prop.widthMeters/2.25f;
+        prop.widthPixels=okvr::wristWidth;prop.heightPixels=okvr::wristHeight;
+        okvr::WristState face;
+        if(g.intercepted)okvr::selectStereoRenderer(nullptr,nullptr);
+        g.renderer->compositeUi(finalEyes,eyes,std::vector<okvr::UiDraw>{{prop,{},&face}});
+        if(g.intercepted)okvr::selectStereoRenderer(g.context.Get(),g.renderer.get());
+        require(g.renderer->stats().gearDepth,"Missing current scene depth");
+        for(unsigned eye=0;eye<2;++eye)g.expect(geometry,eye,16,16,0xffff0000,"World depth should hide physical gear");
+        g.clear(depth);
+        // Looking along the cuff must retain the underlying arm color.
+        // An opaque rear panel would otherwise cover the native wrist.
+        auto cuff=panel;
+        cuff.shape=okvr::Shape::LeftCuff;
+        cuff.id=cuff.captureId=OKVR_WRIST_ID;
+        cuff.widthPixels=okvr::wristWidth;cuff.heightPixels=okvr::wristHeight;
+        cuff.heightMeters=cuff.widthMeters/2.25f;
+        cuff.taper={{.82f,-.06f,.91f},{.03f,.02f,-.01f}};
+        cuff.pose={{0,0,-1.5f},okvr::yaw(1.57079633f)};
+        leftPanel.pose.position.z=-2.5f;
+        okvr::WristState vitals;vitals.hunger=216;vitals.blood=74;
+        if(g.intercepted)okvr::selectStereoRenderer(nullptr,nullptr);
+        g.renderer->compositeUi(finalEyes,eyes,std::vector<okvr::UiDraw>{{leftPanel,{}},{cuff,{},&vitals}});
+        if(g.intercepted)okvr::selectStereoRenderer(g.context.Get(),g.renderer.get());
+        for(unsigned eye=0;eye<2;++eye)
+            g.expect(geometry,eye,16,16,0xffff0000,"Depth-only cuff aperture preserves the arm in both eyes");
+        cuff.pose.orientation={};
+        require(!g.renderer->stats().gearDepth,"Cleared scene depth must not hide gear");
+        if(g.intercepted)okvr::selectStereoRenderer(nullptr,nullptr);
+        g.renderer->compositeUi(finalEyes,eyes,std::vector<okvr::UiDraw>{{cuff,{},&vitals}});
+        if(g.intercepted)okvr::selectStereoRenderer(g.context.Get(),g.renderer.get());
+        for(unsigned eye=0;eye<2;++eye) {
+            const uint32_t c=g.pixel(finalEyes,eye,16,16);
+            require(c!=0xffff0000 && c!=0xff0000ff && (c>>24)==255,"The cuff must render opaque artwork in both eyes");
+        }
         // A menu-only frame has no stereo world draw. It still needs its
         // current native background and captured UI to reach the compositor.
         g.begin();g.target(lighting);g.shaders(full,green);g.draw(okvr::StereoPass::Shared);

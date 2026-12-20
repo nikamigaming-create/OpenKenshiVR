@@ -87,7 +87,7 @@ def validate_pe(data):
 
 
 def validate_receipt(receipt, revision, modules):
-    if not isinstance(receipt, dict) or receipt.get('schema') != 1 or receipt.get('abi') != 10 or receipt.get('gitCommit') != revision:
+    if not isinstance(receipt, dict) or receipt.get('schema') != 1 or receipt.get('abi') != 11 or receipt.get('gitCommit') != revision:
         raise ValueError('Build receipt does not identify this source revision and ABI')
     records = receipt.get('modules')
     if not isinstance(records, list) or len(records) != 2:
@@ -242,7 +242,7 @@ def main():
     for name, data in project.items():
         if name in {'LICENSE', 'THIRD_PARTY.md'} or name.startswith('licenses/'):
             payload[name] = data
-    metadata = {'schema': 1, 'project': 'OpenKenshiVR', 'gitCommit': revision, 'abi': 10,
+    metadata = {'schema': 1, 'project': 'OpenKenshiVR', 'gitCommit': revision, 'abi': 11,
                 'status': 'experimental local candidate; not verified as a playable release',
                 'stage': 'experimental-candidate', 'physical_headset': False, 'broad_gameplay': False,
                 'turret_controller_aim_fire': False, 'grip_default': False,

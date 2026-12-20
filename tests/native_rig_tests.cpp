@@ -234,6 +234,39 @@ int main() {
     Quaternion invalid;
     expect(!okvr_game::wristCalibration(Vector3::ZERO,Vector3::UNIT_Y,invalid),"Missing hand axis accepted");
     expect(!okvr_game::wristCalibration(Vector3::UNIT_Y,Vector3::UNIT_Y,invalid),"Collinear hand basis accepted");
+    for(unsigned side=0;side<2;++side)for(int i=0;i<128;++i) {
+        const Vector3 axis=Vector3(side?1.f:-1.f,1,2).normalisedCopy();
+        const Quaternion base(Radian(.81f),Vector3::UNIT_Y);
+        const Quaternion roll(Radian(.0490874f*i),axis);
+        const Quaternion bend(Radian(.92f),axis.perpendicular().normalisedCopy());
+        const Quaternion twist=okvr_game::forearmRoll(axis,base,bend*roll*base);
+        close(twist*axis,axis,"Forearm turn moved the solved wrist");
+        close(twist*Vector3::UNIT_X,roll*Vector3::UNIT_X,"Forearm turn left axial roll in the wrist");
+    }
+    close(okvr_game::forearmRoll(Vector3::UNIT_Z,Quaternion::IDENTITY,
+        Quaternion(Radian(3.14159265f),Vector3::UNIT_Y))*Vector3::UNIT_X,Vector3::UNIT_X,
+        "A degenerate swing invented an axial twist");
+    okvr_game::ArmRoll history;
+    for(int side=-1;side<=1;side+=2) {
+        history.reset();
+        for(int i=0;i<=440;++i) {
+            const float a=side*std::min(i,440-i)*.0174532925f;
+            const Quaternion q(Radian(a),Vector3::UNIT_X);
+            const float angle=history.angle(Vector3::UNIT_X,(i&1)?-q:q);
+            expect(std::abs(angle-a)<.0001f,"Axial roll jumped at a quaternion sign change or palm-up turn");
+        }
+    }
+    std::vector<Vector3> skin;
+    const Vector3 armCenter(.01f,.015f,0),narrow(.5f,.8660254f,0),wide(-narrow.y,narrow.x,0);
+    for(int i=0;i<128;++i)
+        skin.push_back(armCenter+narrow*(.09f*std::sin(.049087385f*i))+wide*(.15f*std::cos(.049087385f*i)));
+    for(int j=0;j<80;++j)skin.push_back(skin.front());
+    okvr_game::CuffEllipse section;
+    expect(okvr_game::fitCuffEllipse(skin,1,section),"A tilted arm with duplicate seam vertices was rejected");
+    close(section.center,armCenter,"An unevenly tessellated arm moved the housing");
+    expect(std::abs(section.radius-.15f)<.0001f && std::abs(std::abs(section.compression.dotProduct(narrow))-.06f)<.0001f,
+        "The measured cuff did not match the arm's major and minor radii");
+    skin.resize(7);expect(!okvr_game::fitCuffEllipse(skin,1,section),"A partial arm sample moved the housing");
     // Sweep reachable, nearly straight, beyond-reach and cross-body targets.
     for(unsigned side=0;side<2;++side) for(int i=0;i<128;++i) {
         const Vector3 shoulder(side?.2f:-.2f,1.4f,0),oldElbow=shoulder+Vector3(side?.18f:-.18f,-.24f,0),oldWrist=oldElbow+Vector3(0,-.22f,-.18f);

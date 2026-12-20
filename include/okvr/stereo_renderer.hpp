@@ -12,6 +12,7 @@ enum class StereoPass { Shared, World, Screen, Ui };
 struct StereoRenderStats {
     uint64_t draws{},worldDraws{},screenDraws{},sharedDraws{},uiDraws{};
     uint64_t resourceAllocations{},shaderCompilations{},initializationCopies{},copyOperations{};
+    bool gearDepth{};
 };
 // Attach the original bytecode when the device creates a shader. Its lifetime
 // then follows the shader, including creations on other loader threads.

@@ -139,6 +139,71 @@ struct RigControllerWrist {
     Ogre::Quaternion worldOrientation(const Ogre::Quaternion& heading) const {return heading*orientation;}
 };
 // Geometry only: shared by the native rig and the windowless VC100 tests.
+// Both inputs map bind space into the solved model. Project their relative
+// quaternion onto the elbow-to-wrist axis. This distributes pronation through
+// the forearm without rotating the solved segment away from the controller.
+inline Ogre::Quaternion forearmRoll(Ogre::Vector3 axis,const Ogre::Quaternion& forearmSkin,
+                                    const Ogre::Quaternion& handSkin) {
+    if(!(axis.normalise()>.001f))return Ogre::Quaternion::IDENTITY;
+    const Ogre::Quaternion delta=handSkin*forearmSkin.Inverse();
+    const Ogre::Vector3 v=axis*axis.dotProduct(Ogre::Vector3(delta.x,delta.y,delta.z));
+    if(!(delta.w*delta.w+v.squaredLength()>.0001f))return Ogre::Quaternion::IDENTITY;
+    Ogre::Quaternion twist(delta.w,v.x,v.y,v.z);twist.normalise();return twist;
+}
+// The two sides of a palm-up turn can straddle the quaternion branch cut.
+// Remember only the winding choice for a contiguous tracked arm. The full
+// rotation is always measured from this sample (no filtered hand pose).
+class ArmRoll {
+    float previous_;
+    bool valid_;
+public:
+    ArmRoll():previous_(0),valid_(false){}
+    void reset(){valid_=false;}
+    float angle(Ogre::Vector3 axis,const Ogre::Quaternion& twist) {
+        const float pi=3.14159265f;
+        axis.normalise();
+        const float v=axis.dotProduct(Ogre::Vector3(twist.x,twist.y,twist.z));
+        float a=2*std::atan2(v,twist.w);
+        if(a>pi)a-=2*pi;
+        if(a<-pi)a+=2*pi;
+        if(valid_) {
+            // Limit memory to the palm-up range. A controller cannot wind
+            // an unbounded number of turns into the upper arm.
+            if(a-previous_>pi && a>1.92f)a-=2*pi;
+            if(a-previous_<-pi && a<-1.92f)a+=2*pi;
+        }
+        valid_=true;previous_=a;return a;
+    }
+};
+struct CuffEllipse {
+    Ogre::Vector3 center,compression;
+    float radius;
+};
+// Samples are in the plane perpendicular to the forearm. Find the narrow
+// axis by measuring opposing supports. Unlike an average of the vertices,
+// this is insensitive to repeated UV seams and local tessellation density.
+inline bool fitCuffEllipse(const std::vector<Ogre::Vector3>& samples,float length,CuffEllipse& result) {
+    if(samples.size()<8 || !(length>.01f && length<1000))return false;
+    float best=length;
+    for(int i=0;i<36;++i) {
+        const float a=i*.0872664626f;
+        const Ogre::Vector3 u(std::cos(a),std::sin(a),0),v(-u.y,u.x,0);
+        float xmin=length,xmax=-length,ymin=length,ymax=-length;
+        for(size_t j=0;j<samples.size();++j) {
+            const float x=u.dotProduct(samples[j]),y=v.dotProduct(samples[j]);
+            if(!(x*x+y*y<length*length*.12f))return false;
+            xmin=std::min(xmin,x);xmax=std::max(xmax,x);ymin=std::min(ymin,y);ymax=std::max(ymax,y);
+        }
+        if(!(xmin<0 && xmax>0 && ymin<0 && ymax>0))return false;
+        const float minor=.5f*(xmax-xmin),major=.5f*(ymax-ymin);
+        if(minor>=best || major<minor)continue;
+        best=minor;result.radius=major;
+        result.center=u*((xmin+xmax)*.5f)+v*((ymin+ymax)*.5f);
+        result.compression=u*(major-minor);
+    }
+    return best<length && best>length*.055f && result.radius<length*.29f &&
+        best>result.radius*.55f && result.center.length()<result.radius*.65f;
+}
 inline bool solveArm(const Ogre::Vector3& shoulder,const Ogre::Vector3& oldElbow,
                      const Ogre::Vector3& oldWrist,const Ogre::Vector3& target,
                      unsigned side,Ogre::Vector3& elbow,Ogre::Vector3& wrist) {

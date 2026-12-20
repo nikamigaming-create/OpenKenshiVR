@@ -143,7 +143,9 @@ void reconstructRadialDepth(std::vector<std::string>& code,ID3D11ShaderReflectio
     reconstruct+="dp3 "+work+".x, "+origin+".xyzx, "+direction+".xyzx\ndp3 "+work+".y, "+origin+".xyzx, "+origin+".xyzx\n";
     reconstruct+="mul "+work+".z, "+uv+".w, "+uv+".w\nmad "+work+".y, "+work+".x, "+work+".x, -"+work+".y\n";
     reconstruct+="add "+work+".y, "+work+".y, "+work+".z\nmax "+work+".y, "+work+".y, l(0)\nsqrt "+work+".y, "+work+".y\n";
-    reconstruct+="add "+work+".x, -"+work+".x, "+work+".y\nmad "+point+".xyz, "+direction+".xyzx, "+work+".xxxx, "+origin+".xyzx\n";
+    reconstruct+="add "+work+".x, -"+work+".x, "+work+".y\nmax "+work+".x, "+work+".x, l(0)\n";
+    reconstruct+="mad "+point+".xyz, "+direction+".xyzx, "+work+".xxxx, "+origin+".xyzx\n";
+    reconstruct+="lt "+work+".z, l(0), "+uv+".w\nmovc "+point+".xyz, "+work+".zzzz, "+point+".xyzx, l(0,0,0,0)\n";
     reconstruct+="mov "+point+".w, l(1.000000)\nmov "+destination+".xyz, "+point+".xyzx\n";
     std::string eyeDepth=select(11,15)+"dp4 "+work+".x, "+point+".xyzw, "+row+".xyzw\n";
     eyeDepth+=select(12,16)+"dp4 "+work+".y, "+point+".xyzw, "+row+".xyzw\ndiv oDepth, "+work+".x, "+work+".y\n";

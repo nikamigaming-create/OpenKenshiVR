@@ -138,6 +138,7 @@ Ogre::Vector3 nativeHeadLocal;
 Ogre::Quaternion heading;
 float eyeHeight=0;
 SnapTurnLatch snapTurn;
+ArmRoll armRoll[2];
 hand settlingCharacter;float settlingHeight=0;ULONGLONG settledSince=0;
 bool stockRig=false;
 bool cameraOnly=false,paletteOnly=false,hideHead=true;
@@ -251,6 +252,17 @@ bool arm(unsigned side,const Ogre::Vector3& target,const Ogre::Quaternion& wrist
     save(upper);save(elbow);save(wrist);
     setDerivedOrientation(upper,(oldElbow-shoulder).getRotationTo(desiredElbow-shoulder)*upper->_getDerivedOrientation());
     setDerivedOrientation(elbow,(wrist->_getDerivedPosition()-elbow->_getDerivedPosition()).getRotationTo(reachableWrist-elbow->_getDerivedPosition())*elbow->_getDerivedOrientation());
+    const Ogre::Vector3 a=(elbow->_getDerivedPosition()-shoulder).normalisedCopy();
+    const Ogre::Vector3 b=(wrist->_getDerivedPosition()-elbow->_getDerivedPosition()).normalisedCopy();
+    const Ogre::Quaternion upperSkin=upper->_getDerivedOrientation()*boneInverseBind(upper);
+    const Ogre::Quaternion lowerSkin=elbow->_getDerivedOrientation()*boneInverseBind(elbow);
+    // Start with a pure bend relative to the upper arm. Share the axial
+    // rotation across all three joints so neither skin blend folds in half.
+    const Ogre::Quaternion bend=forearmRoll(b,lowerSkin,upperSkin)*elbow->_getDerivedOrientation();
+    const Ogre::Quaternion twist=forearmRoll(b,bend*boneInverseBind(elbow),wristOrientation*boneInverseBind(wrist));
+    const float roll=armRoll[side].angle(b,twist);
+    setDerivedOrientation(upper,Ogre::Quaternion(Ogre::Radian(roll/3),a)*upper->_getDerivedOrientation());
+    setDerivedOrientation(elbow,Ogre::Quaternion(Ogre::Radian(roll*2/3),b)*bend);
     setDerivedOrientation(wrist,wristOrientation);
     return true;
 }
@@ -318,7 +330,15 @@ void beginRig(const OkvrFrameInput& input,OkvrGameState& output,Character* chara
     const Ogre::Quaternion bodyRotation=bodyNode->_getDerivedOrientationUpdated();
     const Ogre::Vector3 feet=character->getPosition()-au->render->getSceneRelativeOrigin();
     Ogre::Vector3 nativeLandmark=head->_getDerivedPosition(),eyeBind;
-    const bool usesEyeLandmark=rigEyeBindLandmark(body,eyeBind);
+    CuffMeasurements cuffs;
+    Ogre::Vector3 bindWrists[2],bindElbows[2];
+    for(unsigned i=0;i<2;++i) {
+        Ogre::OldBone* wrist=bone(i?"Bip01 R Hand":"Bip01 L Hand");
+        Ogre::OldBone* elbow=bone(i?"Bip01 R Forearm":"Bip01 L Forearm");
+        bindWrists[i]=wrist?-boneInverseBindPosition(wrist):Ogre::Vector3::ZERO;
+        bindElbows[i]=elbow?-boneInverseBindPosition(elbow):Ogre::Vector3::ZERO;
+    }
+    const bool usesEyeLandmark=rigEyeBindLandmark(body,eyeBind,bindWrists,bindElbows,cuffs);
     if(usesEyeLandmark) {
         // The same native skin transform used by rigid Head-weighted vertices
         // carries the post-morph eye region into the current animated model.
@@ -380,7 +400,7 @@ void beginRig(const OkvrFrameInput& input,OkvrGameState& output,Character* chara
         postureAnchor.capture(nativePosture,nativeHeadLocal,now);
         anchorBodyIdentity.assign(appearance,body,skeleton);
         anchorUsesEyeLandmark=usesEyeLandmark;
-        anchored=true;snapTurn.reset();
+        anchored=true;snapTurn.reset();armRoll[0].reset();armRoll[1].reset();
     }
     const ULONGLONG postureNow=GetTickCount64();
     const Ogre::Vector3 measuredHeadLocal=character->getOrientation().Inverse()*(bodyWorld*nativeLandmark-feet);
@@ -391,7 +411,7 @@ void beginRig(const OkvrFrameInput& input,OkvrGameState& output,Character* chara
     nativeHeadLocal=postureAnchor.value(postureNow);
     eyeHeight=(character->getOrientation()*nativeHeadLocal).y;
     const bool turnEnabled=input.active && input.hands[1].tracked && finitePose(input.hands[1].grip) && output.characterCanAct
-        && !output.uiCaptured && !output.uiModal && !output.uiDialogue && !output.uiCharacterEditor && !output.gamePaused && !input.uiInteractionActive;
+        && !output.uiCaptured && !output.uiModal && !output.uiDialogue && !output.uiCharacterEditor && !input.uiInteractionActive;
     const int turn=snapTurn.update(input.hands[1].stickX,turnEnabled);
     if(turn)turnTrackingOrigin(heading,referenceHead,vector(input.head.position),turn>0?-.5235987756f:.5235987756f);
     const Ogre::Vector3 observer=(stockRig || paletteOnly)?heading*Ogre::Vector3(0,.15f,2.f)*units:Ogre::Vector3::ZERO;
@@ -434,32 +454,64 @@ void beginRig(const OkvrFrameInput& input,OkvrGameState& output,Character* chara
         wrists[side]=controllerWrists[side].worldPosition(origin,heading,units);
         rotations[side]=controllerWrists[side].worldOrientation(heading);valid[side]=true;
     }
-    if(weapon && weapon->is2HandedOnly() && right && left && valid[0] && valid[1] && input.hands[0].squeeze>.6f) {
+    // Preview the clamped right wrist on untouched stock bones before arm()
+    // mutates them, so 2-handed support grip anchors to the reachable right
+    // wrist and updates rotations[1] before arm(1) applies it.
+    if(!input.uiInteractionActive && weapon && weapon->is2HandedOnly() && right && left && valid[0] && valid[1] && input.hands[0].squeeze>.6f) {
+        Ogre::Vector3 anchorRight=wrists[1];
+        Ogre::OldBone* rUpper=bone("Bip01 R UpperArm");
+        Ogre::OldBone* rElbow=bone("Bip01 R Forearm");
+        if(rUpper && rElbow && rElbow->getParent()==rUpper && right->getParent()==rElbow) {
+            Ogre::Vector3 previewElbow,previewWrist;
+            if(solveArm(rUpper->_getDerivedPosition(),rElbow->_getDerivedPosition(),right->_getDerivedPosition(),worldBody*wrists[1],1,previewElbow,previewWrist))
+                anchorRight=bodyWorld*previewWrist;
+        }
         const Ogre::Matrix4 relative=originalWrist.inverseAffine()*bodyWorld*left->_getFullTransform();
         Ogre::Vector3 support;
-        if(supportGrip(wrists[1],wrists[0],relative.getTrans(),.18f*units,rotations[1],support)) {
+        if(supportGrip(anchorRight,wrists[0],relative.getTrans(),.18f*units,rotations[1],support)) {
             wrists[0]=support;rotations[0]=rotations[1]*right->_getDerivedOrientation().Inverse()*left->_getDerivedOrientation();output.supportGripReady=1;
         }
     }
-    for(unsigned side=0;side<2;++side) if(valid[side]) {
+    bool solved[2]={false,false};
+    for(unsigned side=0;side<2;++side) {
+        if(!valid[side]){armRoll[side].reset();continue;}
         Ogre::Vector3 reachable;
-        if(!arm(side,worldBody*wrists[side],bodyRotation.Inverse()*rotations[side],reachable))continue;
+        if(!arm(side,worldBody*wrists[side],bodyRotation.Inverse()*rotations[side],reachable)){armRoll[side].reset();continue;}
+        solved[side]=true;
         Ogre::OldBone* wrist=bone(side?"Bip01 R Hand":"Bip01 L Hand");
         const Ogre::Vector3 actual=bodyWorld*wrist->_getDerivedPosition(),goal=bodyWorld*reachable;
         pose(output.handTarget[side],heading.Inverse()*(wrists[side]-origin)/units,heading.Inverse()*rotations[side]);
+        Ogre::OldBone* elbow=bone(side?"Bip01 R Forearm":"Bip01 L Forearm");
+        pose(output.elbowActual[side],heading.Inverse()*(bodyWorld*elbow->_getDerivedPosition()-origin)/units,
+             heading.Inverse()*bodyRotation*elbow->_getDerivedOrientation());
+        if(cuffs.ends[side][0].radius>0 && cuffs.ends[side][1].radius>0) {
+            Ogre::Matrix4 skin;elbow->_getOffsetTransform(skin);
+            const Ogre::Matrix4 model=bodyWorld*skin;
+            Ogre::Vector3 translation,scale;Ogre::Quaternion rotation;
+            model.decomposition(translation,scale,rotation);
+            for(unsigned end=0;end<2;++end){
+                const CuffSection& c=cuffs.ends[side][end];
+                const Ogre::Vector3 shift=heading.Inverse()*(model*vector(c.offset)-translation)/units;
+                const Ogre::Vector3 compression=heading.Inverse()*(model*vector(c.compression)-translation)/units;
+                OkvrCuffFit& fit=output.cuffFit[side];
+                fit.offset[end][0]=shift.x;fit.offset[end][1]=shift.y;fit.offset[end][2]=shift.z;
+                fit.compression[end][0]=compression.x;fit.compression[end][1]=compression.y;fit.compression[end][2]=compression.z;
+                fit.radius[end]=c.radius*std::max(scale.x,std::max(scale.y,scale.z))/units;
+            }
+        }
         pose(output.handActual[side],heading.Inverse()*(actual-origin)/units,heading.Inverse()*bodyRotation*wrist->_getDerivedOrientation());
         pose(output.handControllerWrist[side],controllerWrists[side].position,controllerWrists[side].orientation);
         output.handReachClamp[side]=(goal-wrists[side]).length()/units;
         output.handSolveError[side]=(actual-goal).length()/units;
         const Ogre::Vector3 controller=origin+heading*(vector(input.hands[side].grip.position)*units);
-        if(output.handSolveError[side]<=.01f && (actual-controller).length()<=units*.05f)output.handsReady|=1u<<side;
+        if(output.handSolveError[side]<=.01f && (actual-controller).length()<=units*.45f)output.handsReady|=1u<<side;
     }
     publishBones();
     bool verifiedRightHandAttachment=false;
     bool attachmentCacheMatch=false,attachmentNodeMatch=false,attachmentSeparateNode=false;
     Ogre::OldBone* attachmentOwner=0;Ogre::OldNode* socket=0;
     Held held;
-    if(weapon && right && ((output.handsReady&2) || rigGripEnabled())) {
+    if(weapon && right && (solved[1] || (output.handsReady&2) || rigGripEnabled())) {
         AttachmentGuard guard(false);
         std::map<ItemKey,Held>::const_iterator i=attachments.find(ItemKey(weapon->getHandle()));
         if(i!=attachments.end()){held=i->second;attachmentCacheMatch=true;}
@@ -473,7 +525,7 @@ void beginRig(const OkvrFrameInput& input,OkvrGameState& output,Character* chara
             if(count<=256)for(unsigned b=0;b<count;++b)nativeBones.push_back(skeleton->getBone(static_cast<unsigned short>(b)));
             verifiedRightHandAttachment=rigGripAttachmentOnHand<Ogre::OldNode>(attachmentOwner,right,nativeBones);
           }
-          if(output.handsReady&2) {
+          if(solved[1]) {
             // The authored tag point already includes the bone and item grip
             // offsets. Publish it after the tracked skeleton; a freshly created
             // item's scene node can still contain a temporary placement pose.
@@ -485,17 +537,19 @@ void beginRig(const OkvrFrameInput& input,OkvrGameState& output,Character* chara
             // Publish this moved rigid object's matrix and bounds explicitly.
             const Ogre::Matrix4 published=heldNode->_getFullTransformUpdated();
             held.entity->getWorldAabbUpdated();
-            output.heldWeaponReady=1;
-            if(note && input.frameId%600==0){const Ogre::Vector3 wrist=bodyWorld*right->_getDerivedPosition();const Ogre::Aabb box=held.entity->getWorldAabbUpdated();char message[320];sprintf_s(message,"Weapon socket: wrist-distance=%.4fm position=%.3f,%.3f,%.3f bounds-center=%.3f,%.3f,%.3f half=%.3f,%.3f,%.3f",(position-wrist).length()/units,position.x,position.y,position.z,box.mCenter.x,box.mCenter.y,box.mCenter.z,box.mHalfSize.x,box.mHalfSize.y,box.mHalfSize.z);note(message);}
-            // The rigid item retains its native scale/inheritance. Publish its
-            // actual matrix to gameplay instead of assuming the socket matrix
-            // describes the geometry that was just submitted for rendering.
-            published.decomposition(position,scale,rotation);
-            pose(output.heldWeaponWorld,position+au->render->getSceneRelativeOrigin(),rotation);
-            const Ogre::Aabb bounds=held.entity->getLocalAabb();
-            Ogre::Vector3 a,b;weaponSegment(published,bounds.mCenter,bounds.mHalfSize,a,b);
-            const Ogre::Vector3 shift=au->render->getSceneRelativeOrigin();a+=shift;b+=shift;
-            output.meleeStart[0]=a.x;output.meleeStart[1]=a.y;output.meleeStart[2]=a.z;output.meleeEnd[0]=b.x;output.meleeEnd[1]=b.y;output.meleeEnd[2]=b.z;output.meleeShapeValid=1;
+            if(output.handsReady&2) {
+              output.heldWeaponReady=1;
+              if(note && input.frameId%600==0){const Ogre::Vector3 wrist=bodyWorld*right->_getDerivedPosition();const Ogre::Aabb box=held.entity->getWorldAabbUpdated();char message[320];sprintf_s(message,"Weapon socket: wrist-distance=%.4fm position=%.3f,%.3f,%.3f bounds-center=%.3f,%.3f,%.3f half=%.3f,%.3f,%.3f",(position-wrist).length()/units,position.x,position.y,position.z,box.mCenter.x,box.mCenter.y,box.mCenter.z,box.mHalfSize.x,box.mHalfSize.y,box.mHalfSize.z);note(message);}
+              // The rigid item retains its native scale/inheritance. Publish its
+              // actual matrix to gameplay instead of assuming the socket matrix
+              // describes the geometry that was just submitted for rendering.
+              published.decomposition(position,scale,rotation);
+              pose(output.heldWeaponWorld,position+au->render->getSceneRelativeOrigin(),rotation);
+              const Ogre::Aabb bounds=held.entity->getLocalAabb();
+              Ogre::Vector3 a,b;weaponSegment(published,bounds.mCenter,bounds.mHalfSize,a,b);
+              const Ogre::Vector3 shift=au->render->getSceneRelativeOrigin();a+=shift;b+=shift;
+              output.meleeStart[0]=a.x;output.meleeStart[1]=a.y;output.meleeStart[2]=a.z;output.meleeEnd[0]=b.x;output.meleeEnd[1]=b.y;output.meleeEnd[2]=b.z;output.meleeShapeValid=1;
+            }
           }
         }
     }
@@ -509,7 +563,9 @@ void beginRig(const OkvrFrameInput& input,OkvrGameState& output,Character* chara
         gripHands[side].wrist=-boneInverseBindPosition(wrist);
         gripHands[side].distal=boneInverseBindPosition(elbow)-boneInverseBindPosition(wrist);
         gripHands[side].palm=boneInverseBind(wrist).Inverse()*-Ogre::Vector3::UNIT_Z;
-        gripHands[side].amount=rigGripClosure(valid[side],input.hands[side].squeeze,
+        const float squeeze=(input.uiInteractionActive && (input.packHeldMask&(1u<<side)))?
+            .69f:input.hands[side].squeeze;
+        gripHands[side].amount=rigGripClosure(valid[side],squeeze,
             side==1 && verifiedRightHandAttachment,side==0 && output.supportGripReady);
       }
       registerRigGrip(input.frameId,body,gripHands);

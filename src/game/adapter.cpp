@@ -99,7 +99,9 @@ extern "C" __declspec(dllexport) int OKVR_Game_Start(const OkvrHostServices* hos
 
 static int beginFrame(const OkvrFrameInput* input,OkvrGameState* output) {
     if(!started || !input || !output || input->abi!=OKVR_GAME_ABI || input->size!=sizeof(*input) || output->size!=sizeof(*output)) return 0;
+    OkvrPackState* pack=output->pack;
     memset(output,0,sizeof(*output));
+    output->pack=pack;
     output->size=sizeof(*output); output->abi=OKVR_GAME_ABI; output->frameId=input->frameId;
     okvr_game::readUiStatus(*output);
     okvr_game::readUiSurfaces(*output);
@@ -117,6 +119,30 @@ static int beginFrame(const OkvrFrameInput* input,OkvrGameState* output) {
         output->inGame=1;
         output->characterKey=objectKey(character->getHandle());
         output->characterId=(uint64_t(output->characterKey.serial)<<32)|output->characterKey.index;
+        if(!output->loading && !output->uiModal && !output->uiCharacterEditor && !output->uiDialogue && !output->uiContext
+            && output->uiSurfaceCount<OKVR_MAX_UI_SURFACES) {
+            OkvrUiSurfaceInfo& wrist=output->uiSurfaces[output->uiSurfaceCount++];
+            wrist.id=OKVR_WRIST_ID;wrist.kind=OKVR_SURFACE_WRIST;
+            strcpy_s(wrist.name,"VR wrist");
+            if(output->uiSurfaceCount<OKVR_MAX_UI_SURFACES) {
+                OkvrUiSurfaceInfo& right=output->uiSurfaces[output->uiSurfaceCount++];
+                right=wrist;right.id=OKVR_RIGHT_WRIST_ID;
+            }
+            if(output->uiSurfaceCount<OKVR_MAX_UI_SURFACES) {
+                OkvrUiSurfaceInfo& book=output->uiSurfaces[output->uiSurfaceCount++];
+                book.id=OKVR_BOOK_ID;book.kind=OKVR_SURFACE_BOOK;
+                strcpy_s(book.name,"Field guide");
+            }
+            if(MedicalSystem* medical=character->getMedical()) {
+                MedicalSystem::HealthPartStatus* limbs[]={medical->leftArm,medical->rightArm,medical->leftLeg,medical->rightLeg};
+                for(unsigned i=0;i<4;++i)if(limbs[i]) {
+                    output->limbHealth[i]=limbs[i]->flesh;
+                    output->limbMax[i]=limbs[i]->maxHealth();
+                }
+                output->blood=medical->blood;output->maxBlood=medical->getMaxBlood();
+                output->hunger=100.f*medical->hunger;output->vitalsValid=1;
+            }
+        }
         output->characterCanAct=character->isPlayerCharacter() && !character->isDead() && !character->isUnconcious();
         const Ogre::Vector3& p=character->getPosition();
         output->characterWorld[0]=p.x; output->characterWorld[1]=p.y; output->characterWorld[2]=p.z;

@@ -30,6 +30,6 @@ foreach($name in @('OpenKenshiVR.dll','OpenKenshiVR_Game.dll')) {
     $path=Join-Path $project "build\Release\$name"
     $modules+=@{file=$name;sha256=(Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()}
 }
-@{schema=1;gitCommit=$revision;abi=10;utc=[DateTime]::UtcNow.ToString('o');modules=$modules;commands=@('scripts/build-candidate.ps1: checked dependency source overrides, modern build and CTest','scripts/build-game-adapter.ps1');acceptance='experimental; native and physical headset acceptance are separate'} |
+@{schema=1;gitCommit=$revision;abi=11;utc=[DateTime]::UtcNow.ToString('o');modules=$modules;commands=@('scripts/build-candidate.ps1: checked dependency source overrides, modern build and CTest','scripts/build-game-adapter.ps1');acceptance='experimental; native and physical headset acceptance are separate'} |
     ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $receipt -Encoding UTF8
 Write-Output "Built candidate pair for $revision. Receipt: $receipt. No game staged or launched."

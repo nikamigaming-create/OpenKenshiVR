@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
-#include "math.hpp"
+#include "gear_mesh.hpp"
 #include <algorithm>
 #include <cstdint>
+#include <memory>
 #include <vector>
 namespace okvr {
 struct UiSurface {
@@ -13,6 +14,13 @@ struct UiSurface {
     unsigned widthPixels{1280},heightPixels{720};
     unsigned cropX{},cropY{},cropWidth{},cropHeight{};
     bool visible{true};
+    Shape shape{Shape::Plane};
+    CuffTaper taper;
+    std::shared_ptr<const Mesh> mesh;
+    std::shared_ptr<const GearBounds> bounds;
+    struct Preview {float left{},top{},right{},bottom{},mode{};} preview;
+    unsigned contactHand{}; // 1 left, 2 right, 0 for distance pointing.
+    bool turningFlap{};
 };
 inline unsigned uiWidth(const UiSurface& s){return s.cropWidth?s.cropWidth:s.widthPixels;}
 inline unsigned uiHeight(const UiSurface& s){return s.cropHeight?s.cropHeight:s.heightPixels;}
@@ -23,16 +31,19 @@ inline bool uiPoseValid(Pose p) {
 }
 inline bool uiSurfaceValid(const UiSurface& s) {
     return s.visible && uiPoseValid(s.pose)
+        && s.taper.valid()
         && s.widthPixels>0 && s.heightPixels>0 && s.widthPixels<=32768 && s.heightPixels<=32768
         && s.cropX<s.widthPixels && s.cropY<s.heightPixels
         && uiWidth(s)<=s.widthPixels-s.cropX && uiHeight(s)<=s.heightPixels-s.cropY
         && std::isfinite(s.widthMeters) && std::isfinite(s.heightMeters) && s.widthMeters>0 && s.heightMeters>0;
 }
-inline float uiHit(const UiSurface& surface,Pose aim) {
+inline float uiHit(const UiSurface& surface,Pose aim,bool includeShell=false) {
     if(!uiSurfaceValid(surface) || !uiPoseValid(aim))return -1;
     auto rotation=conjugate(surface.pose.orientation);
     auto origin=rotate(rotation,aim.position-surface.pose.position);
     auto direction=rotate(rotation,rotate(aim.orientation,{0,0,-1}));
+    float u,v;
+    if(surface.shape!=Shape::Plane)return gearRay(surface.shape,origin,direction,surface.widthMeters,surface.heightMeters,u,v,surface.taper,includeShell,nullptr,surface.mesh.get(),surface.bounds.get());
     if(origin.z<=0 || direction.z>=-.00001f)return -1;
     const float distance=-origin.z/direction.z;
     auto p=origin+direction*distance;
@@ -55,6 +66,7 @@ struct UiPointerResult {
     bool hover{},captured{};
     int x{},y{};
     uint32_t held{};
+    unsigned tab{};
 };
 class UiPointer {
 public:
@@ -75,19 +87,22 @@ public:
             auto inverse=conjugate(surface.pose.orientation);
             Vec3 origin=rotate(inverse,input.aim.position-surface.pose.position);
             Vec3 direction=rotate(inverse,rotate(input.aim.orientation,{0,0,-1}));
-            if(origin.z>0 && direction.z<-0.00001f) {
+            float u=0,v=0;
+            if(surface.shape!=Shape::Plane) {
+                inside=intersects=gearRay(surface.shape,origin,direction,surface.widthMeters,surface.heightMeters,u,v,surface.taper,false,&out.tab,surface.mesh.get(),surface.bounds.get())>0;
+            } else if(origin.z>0 && direction.z<-0.00001f) {
                 const float distance=-origin.z/direction.z;
                 const auto point=origin+direction*distance;
-                const float u=point.x/surface.widthMeters+.5f,v=.5f-point.y/surface.heightMeters;
+                u=point.x/surface.widthMeters+.5f;v=.5f-point.y/surface.heightMeters;
                 intersects=std::isfinite(u)&&std::isfinite(v)&&std::isfinite(distance)&&distance<=10;
                 inside=intersects&&u>=0&&u<=1&&v>=0&&v<=1;
-                if(intersects && (inside||held_)) {
+            }
+            if(intersects && (inside||held_)) {
                     x_=int(surface.cropX)+std::min(int(uiWidth(surface))-1,int(std::clamp(u,0.f,1.f)*uiWidth(surface)));
                     y_=int(surface.cropY)+std::min(int(uiHeight(surface))-1,int(std::clamp(v,0.f,1.f)*uiHeight(surface)));
                     // A move precedes a press at the current ray hit, including
                     // when focus returns and the coordinate did not change.
                     emit(UiEventKind::Move);
-                }
             }
             const uint32_t released=held_&~buttons;
             for(unsigned button=0;button<2;++button) if(released&(1u<<button)) emit(UiEventKind::Up,button);

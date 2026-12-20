@@ -131,9 +131,14 @@ inline bool gameplayMoveIntent(const OkvrPose& head,float sx,float sy,GameplayMo
     length=std::sqrt(intent.x*intent.x+intent.z*intent.z);
     if(length<.001f) return false;
     intent.x/=length;intent.z/=length;
-    intent.amount=(magnitude-.2f)/.8f;
+    const float clamped=magnitude>1.f?1.f:magnitude;
+    intent.amount=(clamped-.2f)/.8f;
     if(intent.amount>1.f)intent.amount=1.f;
     return true;
+}
+
+inline bool gameplayIdleFaceAllowed(bool isIdle,bool inCombat,bool normalMode,bool animationOverride,bool inFurniture,bool beingCarried) {
+    return isIdle && !inCombat && normalMode && !animationOverride && !inFurniture && !beingCarried;
 }
 
 inline bool gameplaySwingEligible(float displacementMeters,float seconds) {

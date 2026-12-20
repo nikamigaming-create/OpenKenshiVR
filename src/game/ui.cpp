@@ -15,10 +15,13 @@
 #include <kenshi/PlayerInterface.h>
 #include <kenshi/gui/ForgottenGUI.h>
 #include <kenshi/gui/TitleScreen.h>
+#include <kenshi/gui/InventoryGUI.h>
+#include "pack.hpp"
 #include <kenshi/gui/DialogueWindow.h>
 #include <kenshi/SaveManager.h>
 #include <mygui/MyGUI_Gui.h>
 #include <mygui/MyGUI_InputManager.h>
+#include <mygui/MyGUI_Widget.h>
 #include <core/Functions.h>
 #include "ui.hpp"
 #include "ui_input.hpp"
@@ -39,20 +42,75 @@ unsigned readIndex=0,count=0;
 bool hooked=false,enabled=false,cancelPending=false;
 OkvrObjectKey contextTarget={};uint32_t contextWidth=0,contextHeight=0;bool contextPending=false;
 OkvrGameState status={};
+OkvrPackState packStatus={},nextPack={};
 void (*note)(const char*)=0;
 char testSave[128]={};bool testLoadAttempted=false;ULONGLONG testLoadAfter=0;unsigned uiTicks=0;
 char testStart[128]={};bool testEditorConfirmed=false,testFixtureSaved=false;ULONGLONG testEditorAfter=0,testSaveAfter=0;
 void (*originalUpdate)(MyGUI::Gui*,float)=0;
 void (*originalTitleShow)(TitleScreen*,bool)=0;
 void (*originalEditorUpdate)(CharacterEditWindow*)=0;
+void (*originalContextMenuUpdate)(ContextMenu*)=0;
+void (*originalShowContextMenu)(ContextMenu*,bool,RootObject*)=0;
 bool uiInitialized=false;
+volatile LONG vrContextOpen=0;
+__declspec(thread) bool vrContextInternal=false;
+UiShortcutButtons contextDismiss;
+struct ContextCallGuard {
+    bool previous;
+    ContextCallGuard():previous(vrContextInternal){vrContextInternal=true;}
+    ~ContextCallGuard(){vrContextInternal=previous;}
+};
+bool isPlayerContext(ContextMenu* self) {return self && ou && ou->player && self==&ou->player->contextMenu;}
+void closeVrContext() {
+    InterlockedExchange(&vrContextOpen,0);
+    contextDismiss.reset();
+    if(ou && ou->player && ou->player->contextMenu.isVisible()) {
+        ContextCallGuard guard;
+        ou->player->contextMenu.showContextMenu(false,0);
+    }
+}
+}
+static void contextMenuShow(ContextMenu* self,bool on,RootObject* what) {
+    if(!on && InterlockedCompareExchange(&vrContextOpen,0,0) && !vrContextInternal && isPlayerContext(self) && self->isVisible() && !self->delayedDestroyFlag) return;
+    originalShowContextMenu(self,on,what);
+    if(isPlayerContext(self) && (!on || !self->isVisible())) InterlockedExchange(&vrContextOpen,0);
+}
+static void contextMenuUpdate(ContextMenu* self) {
+    if(InterlockedCompareExchange(&vrContextOpen,0,0) && isPlayerContext(self)) {
+        if(!self->isVisible() || self->delayedDestroyFlag) InterlockedExchange(&vrContextOpen,0);
+        else return;
+    }
+    originalContextMenuUpdate(self);
 }
 static void releaseButtons() {
     MyGUI::InputManager* manager=MyGUI::InputManager::getInstancePtr();
     if(manager) for(unsigned i=0;i<2;++i) if(held&(1u<<i)) manager->injectMouseRelease(x,y,button(i));
     held=0;
 }
-static void updateUi(const OkvrFrameInput& input,OkvrGameState& output,Character* character) {
+// The desktop inventory's left drag reads the OS cursor on release. A
+// controller press here could start a drop-to-world at an unrelated pixel.
+// In the optional flat view leave tooltips, right clicks and controls live.
+static bool nativeItemUnderRay(Character* character,uint64_t id,int x,int y) {
+    if(!gui || !character || !id)return false;
+    InventoryGUI* pack=gui->getInventoryWindow(character->getHandle());
+    if(!pack || !pack->isVisible())return false;
+    if(!matchesUiSurface(id,pack->getWidget())) {
+        pack=pack->childInventory;
+        if(!pack || !pack->isVisible() || !matchesUiSurface(id,pack->getWidget()))return false;
+    }
+    for(auto it=pack->inventorySections.begin();it!=pack->inventorySections.end();++it) {
+        if(!it->second)continue;
+        const auto& icons=it->second->itemsIcons;
+        for(size_t i=0;i<icons.size();++i)if(icons[i]) {
+            MyGUI::Widget* widget=icons[i]->getWidget();
+            if(!widget || !widget->getVisible())continue;
+            const MyGUI::IntCoord r=widget->getAbsoluteCoord();
+            if(x>=r.left && x<r.left+r.width && y>=r.top && y<r.top+r.height)return true;
+        }
+    }
+    return false;
+}
+static bool updateUi(const OkvrFrameInput& input,OkvrGameState& output,Character* character) {
     lastPointerTarget=input.uiInteractionActive?input.uiTargetId:0;
     MyGUI::InputManager* manager=MyGUI::InputManager::getInstancePtr();
     const bool enabled=input.active && input.focused && manager && !output.loading;
@@ -64,7 +122,36 @@ static void updateUi(const OkvrFrameInput& input,OkvrGameState& output,Character
     context.loading=output.loading!=0;context.modal=(gui && gui->hasModalMessage()) || (manager && manager->isModalAny());
     context.editor=gui && gui->isCharacterEditorMode();
     const UiShortcutActions actions=shortcutRouter.update(input,context);
-    const unsigned pressed=actions.menus,replyPressed=actions.replies;
+    unsigned pressed=actions.menus,replyPressed=actions.replies;
+    const bool contextOpen=InterlockedCompareExchange(&vrContextOpen,0,0)!=0 && ou && ou->player && ou->player->contextMenu.isVisible();
+    const unsigned dismissEdge=contextDismiss.update(enabled && contextOpen && input.hands[1].tracked,input.hands[1].secondary?1u:0u);
+    if(dismissEdge) {
+        closeVrContext();
+        requestGameplayCancel(true);
+        return true;
+    }
+    if(packReleaseAllowed(input,context) && ou && !held &&
+        !(ou->player && ou->player->contextMenu.isVisible())) {
+        InventoryGUI* pack=gui->getInventoryWindow(character->getHandle());
+        const OkvrPackMove& move=input.packMove;
+        const bool placed=pack && matchesUiSurface(input.uiTargetId,pack->getWidget()) &&
+            movePackItem(pack,character,packStatus,move);
+        if(note) {
+            char msg[150];sprintf_s(msg,"VR pack: %s item=%u section=%u cell=%d,%d",
+                placed?"placed":"cancelled",move.item.index,move.destination,move.x,move.y);note(msg);
+        }
+    }
+    if(input.wristAction && character && gui && ou && !held && !(ou->player && ou->player->contextMenu.isVisible())) {
+        const hand key=character->getHandle();
+        const OkvrObjectKey selected={unsigned(key.type),key.container,key.containerSerial,key.index,key.serial};
+        const bool open=input.wristAction==OKVR_PACK?gui->hasInventoryWindowOpen(key):
+            input.wristAction==OKVR_STATS?gui->isStatsWindowOpen():ou->isPaused();
+        if(wristCommandAllowed(input,context,selected,open)) {
+            if(input.wristAction==OKVR_PAUSE)replyPressed=8;
+            else pressed=input.wristAction;
+            if(note)note(pressed==1?"VR wrist: inventory":pressed==2?"VR wrist: stats":"VR wrist: time");
+        }
+    }
     if(!enabled) releaseButtons();
     else {
         if(gui && input.uiSurfaceVisible && !gui->isVisible())gui->toggle();
@@ -89,6 +176,7 @@ static void updateUi(const OkvrFrameInput& input,OkvrGameState& output,Character
             x=std::max(0,std::min(int(input.width)-1,event.x));y=std::max(0,std::min(int(input.height)-1,event.y));
             if(event.kind==OKVR_UI_MOVE) manager->injectMouseMove(x,y,wheel);
             else if(event.kind==OKVR_UI_DOWN && event.value>=0 && event.value<2) {
+                if(!event.value && nativeItemUnderRay(character,input.uiTargetId,x,y))continue;
                 const unsigned bit=1u<<event.value;
                 if(!(held&bit)) {manager->injectMouseMove(x,y,wheel);manager->injectMousePress(x,y,button(event.value));held|=bit;}
             } else if(event.kind==OKVR_UI_UP && event.value>=0 && event.value<2) {
@@ -110,6 +198,7 @@ static void updateUi(const OkvrFrameInput& input,OkvrGameState& output,Character
         output.uiContext=ou && ou->player && ou->player->contextMenu.isVisible();
         output.uiCaptured=held || output.uiDialogue || output.uiModal || output.uiCharacterEditor || (enabled && manager && manager->isCaptureMouse());
     }
+    return false;
 }
 static void uiUpdate(MyGUI::Gui* self,float seconds) {
     originalUpdate(self,seconds);
@@ -127,8 +216,12 @@ static void uiUpdate(MyGUI::Gui* self,float seconds) {
     for(unsigned i=0;i<available;++i) batch[i]=pending[(readIndex+i)%32];
     readIndex=(readIndex+available)%32;count=0;
     ReleaseSRWLockExclusive(&queueLock);
-    if(cancel) {releaseButtons();requestGameplayCancel(true);shortcutRouter.reset();}
-    if(!active) {restoreUiSurfaces();return;}
+    if(cancel) {
+        releaseButtons();requestGameplayCancel(true);shortcutRouter.reset();
+        closeVrContext();
+    }
+    if(!active) {closeVrContext();restoreUiSurfaces();return;}
+    if(gui && gui->isLoading()) closeVrContext();
     if(uiTicks<120)++uiTicks;
     // Explicit isolated-run fixture. Invoke the game's normal load request on
     // its UI thread; this neither generates OS input nor modifies a source save.
@@ -140,7 +233,7 @@ static void uiUpdate(MyGUI::Gui* self,float seconds) {
                 lektor<GameData*> starts;ou->gamedata.getDataOfType(starts,NEW_GAME_STARTOFF);
                 GameData* selected=0;
                 for(unsigned i=0;i<starts.size();++i)if(starts[i]) {
-                    if(note){char message[512];sprintf_s(message,"Disposable fixture start: name=%s id=%s",starts[i]->name.c_str(),starts[i]->stringID.c_str());note(message);}
+                    if(note){char message[512];_snprintf_s(message,sizeof(message),_TRUNCATE,"Disposable fixture start: name=%s id=%s",starts[i]->name.c_str(),starts[i]->stringID.c_str());note(message);}
                     if(starts[i]->name==testStart)selected=starts[i];
                 }
                 if(selected){if(note)note("Starting explicitly requested disposable vanilla fixture");manager->newGame(selected->stringID);}
@@ -154,7 +247,15 @@ static void uiUpdate(MyGUI::Gui* self,float seconds) {
         hand key(target.index,target.serial,itemType(target.type),target.container,target.containerSerial);
         RootObject* object=key.getRootObject();
         MyGUI::InputManager* manager=MyGUI::InputManager::getInstancePtr();
-        if(object && object->isValid() && manager) {releaseButtons();manager->injectMouseMove(int(width/2),int(height/2),wheel);ou->player->contextMenu.showContextMenu(true,object);}
+        if(object && object->isValid() && manager) {
+            releaseButtons();manager->injectMouseMove(int(width/2),int(height/2),wheel);
+            {ContextCallGuard guard;ou->player->contextMenu.showContextMenu(true,object);}
+            if(ou->player->contextMenu.isVisible()) {
+                ou->player->contextMenu.rightMouseActivated=false;
+                InterlockedExchange(&vrContextOpen,1);
+                contextDismiss.reset();
+            }
+        }
     }
     OkvrGameState next={};
     if(gui) next.loading=gui->isLoading();
@@ -174,13 +275,12 @@ static void uiUpdate(MyGUI::Gui* self,float seconds) {
     }
     if(active) for(unsigned i=0;i<available;++i) {
         OkvrFrameInput& input=batch[i].input;
-        if(now-batch[i].submitted>200) {releaseButtons();requestGameplayCancel(true);shortcutRouter.reset();continue;}
+        if(now-batch[i].submitted>200) {releaseButtons();requestGameplayCancel(true);shortcutRouter.reset();closeVrContext();continue;}
         lastFreshInput=batch[i].submitted;
-        updateUi(input,next,character);
-        submitGameplay(input,next);
+        if(!updateUi(input,next,character)) submitGameplay(input,next);
     }
     if(held && now-lastFreshInput>200) releaseButtons();
-    if(now-lastFreshInput>200) {requestGameplayCancel(true);shortcutRouter.reset();}
+    if(now-lastFreshInput>200) {requestGameplayCancel(true);shortcutRouter.reset();closeVrContext();}
     // Refresh read-only visibility even when there are no input packets.
     if(gui) {
         MyGUI::InputManager* manager=MyGUI::InputManager::getInstancePtr();
@@ -193,9 +293,18 @@ static void uiUpdate(MyGUI::Gui* self,float seconds) {
         next.uiVisible=1;next.uiModal=manager->isModalAny();
         next.uiCaptured=held || next.uiModal || (active && manager->isCaptureMouse());
     }
-    updateUiSurfaces(character!=0,next.loading!=0,lastPointerTarget);
+    InventoryGUI* pack=gui && character && !next.loading && next.uiInventory?gui->getInventoryWindow(character->getHandle()):0;
+    snapshotPack(next.uiCaptured || next.uiContext?0:pack,character,nextPack);
+    InventoryGUI* child=pack && pack->isVisible()?pack->childInventory:0;
+    updateUiSurfaces(character!=0,next.loading!=0,lastPointerTarget,pack?pack->getWidget():0,child?child->getWidget():0);
     AcquireSRWLockExclusive(&queueLock);
     const bool changed=next.uiInventory!=status.uiInventory || next.uiStats!=status.uiStats || next.uiContext!=status.uiContext || next.uiDialogue!=status.uiDialogue;
+    nextPack.revision=packStatus.revision;
+    const size_t bytes=packBytes(nextPack);
+    if(bytes!=packBytes(packStatus) || memcmp(&packStatus,&nextPack,bytes)) {
+        ++nextPack.revision;
+        memcpy(&packStatus,&nextPack,bytes);
+    }
     status=next;ReleaseSRWLockExclusive(&queueLock);
     if(changed && note) {char text[160];sprintf_s(text,"Native UI: inventory=%u stats=%u context=%u dialogue=%u",next.uiInventory,next.uiStats,next.uiContext,next.uiDialogue);note(text);}
 }
@@ -227,11 +336,13 @@ bool initializeUi(void (*logger)(const char*)) {
         if(!valid)testSave[0]=0;
     }
     if(!hooked) {
-        if(KenshiLib::AddHook(KenshiLib::GetRealAddress(&TitleScreen::_NV_show),titleShow,&originalTitleShow)!=KenshiLib::SUCCESS) return false;
-        if(KenshiLib::AddHook(KenshiLib::GetRealAddress(&CharacterEditWindow::update),editorUpdate,&originalEditorUpdate)!=KenshiLib::SUCCESS)return false;
+        if(!originalTitleShow && KenshiLib::AddHook(KenshiLib::GetRealAddress(&TitleScreen::_NV_show),titleShow,&originalTitleShow)!=KenshiLib::SUCCESS) return false;
+        if(!originalEditorUpdate && KenshiLib::AddHook(KenshiLib::GetRealAddress(&CharacterEditWindow::update),editorUpdate,&originalEditorUpdate)!=KenshiLib::SUCCESS)return false;
+        if(!originalContextMenuUpdate && KenshiLib::AddHook(KenshiLib::GetRealAddress(&ContextMenu::update),contextMenuUpdate,&originalContextMenuUpdate)!=KenshiLib::SUCCESS)return false;
+        if(!originalShowContextMenu && KenshiLib::AddHook(KenshiLib::GetRealAddress(&ContextMenu::showContextMenu),contextMenuShow,&originalShowContextMenu)!=KenshiLib::SUCCESS)return false;
         HMODULE module=GetModuleHandleW(L"MyGUIEngine_x64.dll");
         FARPROC address=module?GetProcAddress(module,"?frameEvent@Gui@MyGUI@@QEAAXM@Z"):0;
-        if(!address || KenshiLib::AddHook(reinterpret_cast<void*>(address),uiUpdate,reinterpret_cast<void**>(&originalUpdate))!=KenshiLib::SUCCESS) return false;
+        if(!originalUpdate && (!address || KenshiLib::AddHook(reinterpret_cast<void*>(address),uiUpdate,reinterpret_cast<void**>(&originalUpdate))!=KenshiLib::SUCCESS)) return false;
         hooked=true;
     }
     AcquireSRWLockExclusive(&queueLock);enabled=true;cancelPending=true;count=0;readIndex=0;ReleaseSRWLockExclusive(&queueLock);
@@ -247,7 +358,10 @@ void submitUi(const OkvrFrameInput& input,OkvrGameState& output) {
 }
 void readUiStatus(OkvrGameState& output) {
     AcquireSRWLockShared(&queueLock);output.loading=status.loading;output.uiVisible=status.uiVisible;output.uiCaptured=status.uiCaptured;
-    output.uiDialogue=status.uiDialogue;output.uiModal=status.uiModal;output.uiInventory=status.uiInventory;output.uiStats=status.uiStats;output.uiCharacterEditor=status.uiCharacterEditor;output.uiContext=status.uiContext;ReleaseSRWLockShared(&queueLock);
+    output.uiDialogue=status.uiDialogue;output.uiModal=status.uiModal;output.uiInventory=status.uiInventory;output.uiStats=status.uiStats;output.uiCharacterEditor=status.uiCharacterEditor;output.uiContext=status.uiContext;
+    if(output.pack && output.pack->revision!=packStatus.revision)
+        memcpy(output.pack,&packStatus,packBytes(packStatus));
+    ReleaseSRWLockShared(&queueLock);
 }
 void requestWorldContext(const OkvrObjectKey& target,uint32_t width,uint32_t height) {
     AcquireSRWLockExclusive(&queueLock);if(enabled){contextTarget=target;contextWidth=width;contextHeight=height;contextPending=true;}ReleaseSRWLockExclusive(&queueLock);

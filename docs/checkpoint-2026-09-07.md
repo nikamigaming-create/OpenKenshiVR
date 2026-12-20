@@ -87,9 +87,9 @@ The owned test save is `okvr-test-vanilla-20260905`. From the repository root:
 cmake --build build --config Release
 .\scripts\build-game-adapter.ps1
 ctest --test-dir build -C Release --output-on-failure
-.\scripts\test-native-rig.ps1 -GamePath 'D:\code\KenshiVR\local\game-run'
+.\scripts\test-native-rig.ps1 -GamePath 'PATH\local\game-run'
 .\scripts\stage-build.ps1 -Stereo
-.\scripts\run-game.ps1 -RuntimeManifest 'D:\code\fnvvr\local\OpenXR-Simulator\bin-durable\openxr_simulator.json' -SkipLauncher -TestSave 'okvr-test-vanilla-20260905'
+.\scripts\run-game.ps1 -RuntimeManifest 'PATH\openxr_simulator.json' -SkipLauncher -TestSave 'okvr-test-vanilla-20260905'
 ```
 
 Only the isolated game and its `sim-data` directory are writable test targets.

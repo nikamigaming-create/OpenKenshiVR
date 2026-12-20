@@ -35,6 +35,11 @@ __declspec(thread) uint64_t drawing=0;
 __declspec(thread) MyGUI::Widget* selected=0;
 bool suspended=false;
 bool reattaching=false;
+struct ReattachGuard {
+    bool previous;
+    ReattachGuard():previous(reattaching){reattaching=true;}
+    ~ReattachGuard(){reattaching=previous;}
+};
 
 void render(MyGUI::LayerNode* self,MyGUI::IRenderTarget* target,bool update) {
     const uint64_t previous=drawing;
@@ -49,7 +54,7 @@ void render(MyGUI::LayerNode* self,MyGUI::IRenderTarget* target,bool update) {
 MyGUI::Widget* pick(MyGUI::LayerManager* self,int x,int y) {
     if(!selected)return pickOriginal(self,x,y);
     const std::map<MyGUI::Widget*,Record>::const_iterator owner=records.find(selected);
-    if(owner!=records.end() && owner->second.info.kind==OKVR_SURFACE_WRIST) {
+    if(owner!=records.end() && owner->second.info.kind==OKVR_SURFACE_HUD) {
         for(std::map<MyGUI::Widget*,Record>::const_iterator i=records.begin();i!=records.end();++i)if(i->second.wristAdornment && i->second.visible && i->first->getVisible()) {
             MyGUI::ILayerItem* child=static_cast<MyGUI::ILayerItem*>(i->first)->getLayerItemByPoint(x,y);
             if(child)return dynamic_cast<MyGUI::Widget*>(child);
@@ -105,15 +110,17 @@ bool initializeUiSurfaces(void (*callback)(uint64_t),void (*logger)(const char*)
 }
 void restoreUiSurfaces() {
     MyGUI::LayerManager* layers=MyGUI::LayerManager::getInstancePtr();
-    reattaching=true;
-    if(layers)for(std::map<MyGUI::Widget*,Record>::iterator i=records.begin();i!=records.end();++i) {
-        Record& record=i->second;
-        if(record.moved && layers->isExist(record.originalLayer))layers->attachToLayerNode(record.originalLayer,record.widget);
+    if(layers) {
+        ReattachGuard guard;
+        for(std::map<MyGUI::Widget*,Record>::iterator i=records.begin();i!=records.end();++i) {
+            Record& record=i->second;
+            if(record.moved && layers->isExist(record.originalLayer))layers->attachToLayerNode(record.originalLayer,record.widget);
+        }
     }
-    reattaching=false;records.clear();AcquireSRWLockExclusive(&nodeLock);nodes.clear();ReleaseSRWLockExclusive(&nodeLock);selected=0;
+    records.clear();AcquireSRWLockExclusive(&nodeLock);nodes.clear();ReleaseSRWLockExclusive(&nodeLock);selected=0;
     AcquireSRWLockExclusive(&snapshotLock);snapshotCount=0;ReleaseSRWLockExclusive(&snapshotLock);
 }
-void updateUiSurfaces(bool inGame,bool loading,uint64_t pointerTarget) {
+void updateUiSurfaces(bool inGame,bool loading,uint64_t pointerTarget,void* inventoryRoot,void* bagRoot) {
     if(!inGame || loading) {if(!suspended)restoreUiSurfaces();suspended=true;return;}
     suspended=false;
     MyGUI::Gui* gui=MyGUI::Gui::getInstancePtr();MyGUI::LayerManager* layers=MyGUI::LayerManager::getInstancePtr();
@@ -146,18 +153,35 @@ void updateUiSurfaces(bool inGame,bool loading,uint64_t pointerTarget) {
         const std::string rootName=root->getName();
         const bool wristButton=layerName=="MiddleFront" && root->getTypeName()=="Button" && rootName.size()>=suffix.size() && rootName.compare(rootName.size()-suffix.size(),suffix.size(),suffix)==0;
         const bool adornment=layerName=="ToolTip" || dragImage || wristButton;
-        const bool window=adornment || wrist || layerName=="Window" || layerName=="Popup" || layerName=="Modal" || layerName=="Overlapped" || layerName=="MiddleFront" || layerName=="Dialog" || layerName=="Info";
+        const bool fullViewport=rect.left<=0 && rect.top<=0 && rect.width>=size.width && rect.height>=size.height;
+        const bool middlePanel=!wrist && !(tutorial && hints) && fullViewport && !endsWith(rootName,"tips") && (layerName=="Middle" || layerName=="Main");
+        if(middlePanel) {
+            MyGUI::IntCoord bounds;bool populated=false;
+            MyGUI::EnumeratorWidgetPtr children=root->getEnumerator();
+            while(children.next()) {
+                MyGUI::Widget* c=children.current();
+                if(!c || !c->getVisible())continue;
+                const MyGUI::IntCoord cc=c->getAbsoluteCoord();
+                if(cc.width<=0 || cc.height<=0)continue;
+                if(cc.left<=0 && cc.top<=0 && cc.width>=size.width && cc.height>=size.height)continue;
+                includeVisible(c,bounds,populated);
+            }
+            if(!populated){std::map<MyGUI::Widget*,Record>::iterator i=records.find(root);if(i!=records.end())i->second.visible=false;continue;}
+            rect=bounds;
+        }
+        const bool window=adornment || wrist || middlePanel || layerName=="Window" || layerName=="Popup" || layerName=="Modal" || layerName=="Overlapped" || layerName=="MiddleFront" || layerName=="Dialog" || layerName=="Info";
         if(!window)continue;
         Record& record=records[root];
         record.wristAdornment=wristButton;
         if(!record.visible || record.name!=root->getName()) {
             record.info.id=nextId++;record.name=root->getName();
-            if(note){char text[400];sprintf_s(text,"UI surface %llu opened: %s type=%s layer=%s rect=%d,%d,%d,%d adornment=%u",record.info.id,record.name.c_str(),root->getTypeName().c_str(),layerName.c_str(),rect.left,rect.top,rect.width,rect.height,unsigned(adornment));note(text);}
+            if(note){char text[400];_snprintf_s(text,sizeof(text),_TRUNCATE,"UI surface %llu opened: %s type=%s layer=%s rect=%d,%d,%d,%d adornment=%u",record.info.id,record.name.c_str(),root->getTypeName().c_str(),layerName.c_str(),rect.left,rect.top,rect.width,rect.height,unsigned(adornment));note(text);}
         }
-        record.widget=root;record.visible=true;record.info.kind=wrist?OKVR_SURFACE_WRIST:dragImage?OKVR_SURFACE_DRAG:adornment?OKVR_SURFACE_ADORNMENT:OKVR_SURFACE_WINDOW;
+        record.widget=root;record.visible=true;record.info.kind=wrist?OKVR_SURFACE_HUD:dragImage?OKVR_SURFACE_DRAG:adornment?OKVR_SURFACE_ADORNMENT:
+            root==inventoryRoot?OKVR_SURFACE_PACK:root==bagRoot?OKVR_SURFACE_BAG:OKVR_SURFACE_WINDOW;
         record.info.ownerId=wristButton?UINT64_MAX:adornment?pointerTarget:0;
-        if((wrist || layerName=="ToolTip" || layerName=="DragAndDrop") && !record.moved) {
-            record.originalLayer=layerName;reattaching=true;layers->attachToLayerNode("Window",root);reattaching=false;record.moved=true;
+        if((wrist || middlePanel || layerName=="ToolTip" || layerName=="DragAndDrop") && !record.moved && layers->isExist("Window")) {
+            record.originalLayer=layerName;ReattachGuard guard;layers->attachToLayerNode("Window",root);record.moved=true;
         }
         record.node=root->getLayerNode();
         if(wrist) {
@@ -179,13 +203,19 @@ void updateUiSurfaces(bool inGame,bool loading,uint64_t pointerTarget) {
         if(!seen.count(i->first)){std::map<MyGUI::Widget*,Record>::iterator dead=i++;records.erase(dead);}else ++i;
     }
     uint64_t wristId=0;
-    for(unsigned i=0;i<count;++i)if(next[i].kind==OKVR_SURFACE_WRIST)wristId=next[i].id;
+    for(unsigned i=0;i<count;++i)if(next[i].kind==OKVR_SURFACE_HUD)wristId=next[i].id;
     for(unsigned i=0;i<count;++i)if(next[i].ownerId==UINT64_MAX)next[i].ownerId=wristId;
     AcquireSRWLockExclusive(&nodeLock);nodes.swap(nextNodes);ReleaseSRWLockExclusive(&nodeLock);
     AcquireSRWLockExclusive(&snapshotLock);snapshotCount=count;memcpy(snapshot,next,count*sizeof(next[0]));ReleaseSRWLockExclusive(&snapshotLock);
 }
 void readUiSurfaces(OkvrGameState& output) {
     AcquireSRWLockShared(&snapshotLock);output.uiSurfaceCount=snapshotCount;memcpy(output.uiSurfaces,snapshot,snapshotCount*sizeof(snapshot[0]));ReleaseSRWLockShared(&snapshotLock);
+}
+bool matchesUiSurface(uint64_t id,const void* root) {
+    if(!id || !root)return false;
+    for(auto it=records.begin();it!=records.end();++it)
+        if(it->first==root)return it->second.visible && it->second.info.id==id && it->first->getVisible();
+    return false;
 }
 bool selectUiSurface(uint64_t id) {
     selected=0;if(!id)return true;

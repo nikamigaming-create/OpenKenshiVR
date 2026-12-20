@@ -33,7 +33,7 @@ class CandidatePackageTests(unittest.TestCase):
 
     def test_receipt_binds_both_modules_and_exact_commit(self):
         modules = {name: pe_fixture() for name in MODULES}
-        receipt = {'schema': 1, 'abi': 10, 'gitCommit': '1' * 40,
+        receipt = {'schema': 1, 'abi': 11, 'gitCommit': '1' * 40,
                    'modules': [{'file': name, 'sha256': digest(data)} for name, data in modules.items()]}
         validate_receipt(receipt, '1' * 40, modules)
         with self.assertRaisesRegex(ValueError, 'source revision'):

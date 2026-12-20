@@ -16,6 +16,12 @@ void captureRigEyeSource(Ogre::Entity* source,RigEyeSource& result);
 void retainRigEyeLandmark(const RigEyeSource& source,Ogre::Entity* finalBody);
 // Render-thread only. Reads final positions once; failures do not retry until
 // another observed factory result replaces this body's source record.
-bool rigEyeBindLandmark(Ogre::Entity* body,Ogre::Vector3& modelPosition);
+struct CuffSection {
+    float offset[3],compression[3],radius;
+    CuffSection():radius(0){for(int i=0;i<3;++i)offset[i]=compression[i]=0;}
+};
+struct CuffMeasurements {CuffSection ends[2][2];};
+bool rigEyeBindLandmark(Ogre::Entity* body,Ogre::Vector3& modelPosition,
+    const Ogre::Vector3* wrists,const Ogre::Vector3* elbows,CuffMeasurements& cuffs);
 void stopRigEyeGeometry();
 }

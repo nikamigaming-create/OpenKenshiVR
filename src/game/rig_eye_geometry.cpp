@@ -36,6 +36,7 @@ Ogre::VertexData* (*trackVertices)(Ogre::Mesh*,unsigned short)=0;
 const Ogre::String& (*resourceName)(const Ogre::Resource*)=0;
 struct Landmark {
     uintptr_t mesh;std::string name;Ogre::Vector3 point;ULONGLONG seen;
+    CuffMeasurements cuffs;
     RigEyeSource source;ULONGLONG generation;bool attempted,measured;
     Landmark():mesh(0),point(Ogre::Vector3::ZERO),seen(0),generation(0),attempted(false),measured(false){}
 };
@@ -97,7 +98,38 @@ void captureRigEyeSource(Ogre::Entity* source,RigEyeSource& result) {
         }
     }catch(...){log("Native eye source unavailable: pose membership observation failed");}
 }
-static bool measureRigEyeLandmark(const RigEyeSource& source,Ogre::Entity* finalBody,Ogre::Vector3& result) {
+// Reuse the one post-morph readback and assignment pass. Fit two
+// cross-sections of the forearm in bind coordinates. Require support
+// around the axis so a sparse or one-sided sample cannot move a cuff.
+static void measureCuff(const std::vector<Ogre::Vector3>& points,const std::vector<float>& weights,
+                        Ogre::Vector3 wrist,Ogre::Vector3 elbow,unsigned side,CuffMeasurements& result) {
+    Ogre::Vector3 axis=elbow-wrist;float length=axis.normalise();
+    if(!(length>.01f && length<1000))return;
+    Ogre::Vector3 u=axis.perpendicular();u.normalise();
+    const Ogre::Vector3 v=axis.crossProduct(u);
+    for(unsigned end=0;end<2;++end) {
+        const float fraction=end?.85f:.07f;
+        std::vector<Ogre::Vector3> samples;
+        for(size_t j=0;j<points.size();++j)if(weights[j]>.18f) {
+            const Ogre::Vector3 p=points[j]-wrist;
+            if(std::abs(p.dotProduct(axis)/length-fraction)>.105f)continue;
+            float x=p.dotProduct(u),y=p.dotProduct(v);
+            if(x*x+y*y>length*length*.11f)continue;
+            samples.push_back(Ogre::Vector3(x,y,0));
+        }
+        CuffEllipse fit;
+        if(!fitCuffEllipse(samples,length,fit))continue;
+        const Ogre::Vector3 offset=u*fit.center.x+v*fit.center.y;
+        const Ogre::Vector3 compression=u*fit.compression.x+v*fit.compression.y;
+        char message[256];sprintf_s(message,"Cuff fit: arm=%u end=%u vertices=%Iu major=%.4f minor=%.4f length=%.4f offset=%.4f",
+            side,end,samples.size(),fit.radius,fit.radius-compression.length(),length,offset.length());log(message);
+        CuffSection& section=result.ends[side][end];section.radius=fit.radius;
+        for(unsigned i=0;i<3;++i) {
+            section.offset[i]=offset[i];section.compression[i]=compression[i];
+        }
+    }
+}
+static bool measureRigEyeLandmark(const RigEyeSource& source,Ogre::Entity* finalBody,Ogre::Vector3& result,const Ogre::Vector3* wrists,const Ogre::Vector3* elbows,CuffMeasurements& cuffs) {
     try {
         Ogre::Mesh* mesh=meshOf(finalBody);Ogre::OldSkeletonInstance* skeleton=entitySkeleton(finalBody);
         if(!mesh || !skeleton || !skeleton->hasBone("Bip01 Head"))return false;
@@ -115,10 +147,18 @@ static bool measureRigEyeLandmark(const RigEyeSource& source,Ogre::Entity* final
         if(source.track>mesh->getNumSubMeshes())return false;
         Ogre::SubMesh::BoneAssignmentIterator assignments=source.track?
             mesh->getSubMesh(source.track-1)->getBoneAssignmentIterator():mesh->getBoneAssignmentIterator();
+        std::vector<float> armWeights[2];unsigned short handles[2]={65535,65535};
+        for(unsigned i=0;i<2;++i) {
+            const char* name=i?"Bip01 R Forearm":"Bip01 L Forearm";
+            if(skeleton->hasBone(name))handles[i]=skeleton->getBone(name)->getHandle();
+            armWeights[i].resize(points.size());
+        }
         size_t seen=0;
         while(assignments.hasMoreElements()) {
             const Ogre::VertexBoneAssignment a=assignments.getNext();
             if(++seen>source.count*16)throw std::runtime_error("final skin assignments exceed bounds");
+            if(a.vertexIndex>=first && a.vertexIndex-first<points.size() && handGeometryFinite(a.weight))
+                for(unsigned i=0;i<2;++i)if(a.boneIndex==handles[i])armWeights[i][a.vertexIndex-first]+=a.weight;
             std::map<size_t,float>::iterator at=weights.find(a.vertexIndex);if(at==weights.end())continue;
             if(!handGeometryFinite(a.weight) || a.weight<0 || (a.weight>0 && a.boneIndex!=head->getHandle()))
                 throw std::runtime_error("eye region is not rigidly bound to native Head");
@@ -130,6 +170,7 @@ static bool measureRigEyeLandmark(const RigEyeSource& source,Ogre::Entity* final
         if(!nativeEyeRegion(points,indices,point))throw std::runtime_error("authored eye region has invalid final bounds");
         char message[320];sprintf_s(message,"Native eye landmark: body=%p mesh=%p source=narrow_eyes vertices=%Iu final-bind=%.6f,%.6f,%.6f rigid-head=1 source-vertex-count-match=1",
             finalBody,mesh,indices.size(),point.x,point.y,point.z);log(message);
+        for(unsigned side=0;side<2;++side)measureCuff(points,armWeights[side],wrists[side],elbows[side],side,cuffs);
         result=point;return true;
     }catch(const std::exception& e) {
         char message[320];sprintf_s(message,"Native eye landmark unavailable: %.230s",e.what());log(message);
@@ -157,7 +198,7 @@ void retainRigEyeLandmark(const RigEyeSource& source,Ogre::Entity* finalBody) {
         landmarks[finalBody]=value;
     }catch(...){log("Native eye landmark unavailable: could not retain source membership");}
 }
-bool rigEyeBindLandmark(Ogre::Entity* body,Ogre::Vector3& modelPosition) {
+bool rigEyeBindLandmark(Ogre::Entity* body,Ogre::Vector3& modelPosition,const Ogre::Vector3* wrists,const Ogre::Vector3* elbows,CuffMeasurements& cuffs) {
     if(!active() || !body)return false;
     try {
         Ogre::Mesh* mesh=meshOf(body);if(!mesh)return false;
@@ -168,16 +209,17 @@ bool rigEyeBindLandmark(Ogre::Entity* body,Ogre::Vector3& modelPosition) {
             std::map<Ogre::Entity*,Landmark>::iterator found=landmarks.find(body);
             if(found==landmarks.end() || found->second.mesh!=reinterpret_cast<uintptr_t>(mesh) || found->second.name!=name)return false;
             Landmark& value=found->second;value.seen=GetTickCount64();
-            if(value.measured){modelPosition=value.point;return true;}
+            if(value.measured){cuffs=value.cuffs;modelPosition=value.point;return true;}
             if(value.attempted)return false;
             value.attempted=true;generation=value.generation;source=value.source;value.source=RigEyeSource();
         }
         // beginRig calls this after the selected native body animation update
         // on the render path. Readback is attempted once, never every frame.
-        Ogre::Vector3 point;if(!measureRigEyeLandmark(source,body,point))return false;
+        CuffMeasurements measured;Ogre::Vector3 point;if(!measureRigEyeLandmark(source,body,point,wrists,elbows,measured))return false;
         Guard guard;
         std::map<Ogre::Entity*,Landmark>::iterator found=landmarks.find(body);
         if(found==landmarks.end() || found->second.generation!=generation || found->second.mesh!=reinterpret_cast<uintptr_t>(mesh) || found->second.name!=name)return false;
+        found->second.cuffs=measured;cuffs=measured;
         found->second.point=point;found->second.measured=true;modelPosition=point;return true;
     }catch(...){return false;}
 }

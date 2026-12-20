@@ -156,6 +156,14 @@ int main() {
         require(close(intent.x,-std::sin(.9f)) && close(intent.z,-std::cos(.9f)),"Vertical-look fallback must preserve horizontal heading");
     }
     require(gameplayMoveIntent(head(),1,1,intent) && close(intent.amount,1),"Diagonal movement must not exceed maximum speed");
+    require(gameplayMoveIntent(head(),.8f,.8f,intent) && close(intent.amount,1),"Intermediate diagonal movement past unit radius must clamp cleanly");
+    require(gameplayIdleFaceAllowed(true,false,true,false,false,false),"Idle normal movement must permit snap-turn facing alignment");
+    require(!gameplayIdleFaceAllowed(false,false,true,false,false,false),"Active AI pathing must not be overridden by idle facing");
+    require(!gameplayIdleFaceAllowed(true,true,true,false,false,false),"Combat mode must not be overridden by idle facing");
+    require(!gameplayIdleFaceAllowed(true,false,false,false,false,false),"Non-normal movement modes must not be overridden by idle facing");
+    require(!gameplayIdleFaceAllowed(true,false,true,true,false,false),"Animation overrides must not be overridden by idle facing");
+    require(!gameplayIdleFaceAllowed(true,false,true,false,true,false),"Furniture/cage states must not be overridden by idle facing");
+    require(!gameplayIdleFaceAllowed(true,false,true,false,false,true),"Being carried must not be overridden by idle facing");
     require(gameplayMoveIntent(head(),0,.6f,intent) && close(intent.amount,.5f),"Analog dead-zone remap must preserve intermediate speed");
     require(!gameplayMoveIntent(head(),std::numeric_limits<float>::max(),1,intent),"Out-of-range finite stick values must be rejected");
     require(!gameplayMoveIntent(head(),std::numeric_limits<float>::quiet_NaN(),1,intent),"NaN stick values must be rejected");

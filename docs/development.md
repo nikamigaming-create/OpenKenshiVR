@@ -170,9 +170,16 @@ installation. This does not verify the renderer-selection dialog in VR.
 Write `local/game-run/captures/capture-request.txt` to request a diagnostic pair.
 The capture runs after a successful `xrEndFrame` and writes
 `pid-P-frame-N-left.bmp`, `pid-P-frame-N-right.bmp`, a matching per-frame JSON,
-and `latest.json`. ABI 10 metadata joins the image, input and game frame IDs,
+and `latest.json`. ABI 11 metadata joins the image, input and game frame IDs,
 predicted XR display time, controller/eye poses, native wrist solve/clamp errors,
-weapon identity, tracking origins and loading/pause state.
+weapon identity, tracking origins and loading/pause state. Physical gear adds
+the cuff fit, rendered surface kind, mesh vertex count and per-eye scene
+depth availability. While inventory is open the record includes section
+dimensions, item identities, quantities, occupied rectangles and any selected
+footprint. Its last field is 1 for hover/return, 2 for fit/merge or 3 for
+a rejection. The optional `pack_contact_hand` is 1 for left and 2 for
+right. During a tab dwell, `turning_flap` replaces the footprint.
+See [spatial controls](spatial-ui.md) for the in-game test.
 These are actual final eye images. Capture readback can stall a frame; it is not
 enabled in the normal shipping path and is unsuitable for FPS measurement.
 

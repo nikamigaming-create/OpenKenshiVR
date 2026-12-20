@@ -61,8 +61,23 @@ The audit reads local material programs, compiles them and creates transformed s
 
 The original DLLs/configuration in the workspace are reference inputs and ignored by Git. They are not linked, redistributed, or relabeled as our source. Analysis produces neutral behavioral contracts; implementation uses those contracts and public APIs. Equipped items retain the game's meshes, materials, metadata and native damage/ammunition rules. Stock bones drive the hand and attachment implementation; all weapon families, races, clothing and modded variants still require runtime and visual verification. Turrets remain unfinished.
 
-The current vanilla human fixture renders both tracked arms, an Iron Club at its
-native hand socket, and the HUD on the left forearm. Draw, sheath and redraw have
+The [spatial controls](docs/spatial-ui.md) include fitted cuffs on both arms,
+a field journal, and a physical backpack. Turn a forearm over to reach its keys.
+Grip at either shoulder and pull forward to open the pack, or use X or the left
+hip gesture. Grip at the chest to pull out the book. Grip moves a loose object
+and the stick resizes it. Tap A or X while holding it to toggle carry.
+
+Touch a piece of gear or point at it and hold the trigger to lift it.
+Bring it to a clear space and release. Aim at Gear or Bag while holding
+an item to reach the other side without setting it down. The bag uses the
+selected character's real inventory, equipped slots, backpack cells and
+stack quantities. An invalid release leaves the item in place. The book
+has live vitals, controls for either cuff and a way to recall the workspace.
+The simulator checks used disposable player characters. Physical headset
+comfort, all equipment combinations and native menu coverage remain open.
+
+The vanilla human fixture renders both tracked arms and an Iron Club at its
+native hand socket. Draw, sheath and redraw have
 been observed in final-eye captures. Metadata from the owned stock male/female
 skeletons confirms no articulated finger chains. An experimental closure
 candidate derives digit branches from the native mesh. With `-RigHandCurl`, the
@@ -78,7 +93,7 @@ The measured atmosphere defect is corrected in the retained motion take; broader
 world, weather and postprocessing coverage remains unproven. Complete weapon
 coverage and general visual acceptance have not passed.
 
-The native GUI consumer runs after MyGUI's frame event, gated until title-screen initialization completes. It receives bounded POD event packets and cancels stale input. Direct MyGUI shader bindings are captured even outside scene-object scopes. The bottom HUD follows the left forearm and is operated with the right pointer; inventory and other native windows use separate GPU textures and absolute world anchors. In-game simulator testing has exercised inventory opening, independent panel movement with grip, and the moved window's native close button. Complete drag, scroll, dialogue and menu coverage remains pending. Anatomical alignment, every weapon's lifecycle and physical headset playability remain unverified. Native gameplay actions run on the selected character's simulation update.
+The native GUI consumer runs after MyGUI's frame event, gated until title-screen initialization completes. It receives bounded POD event packets and cancels stale input. Direct MyGUI shader bindings are captured even outside scene-object scopes. The original HUD is available from the food dial or the book. Native windows retain separate GPU textures and can be pinned to world coordinates. In-game simulator testing has exercised inventory opening, independent panel movement with grip, and the moved window's native close button. Complete drag, scroll, dialogue and menu coverage remains pending. Anatomical alignment, every weapon's lifecycle and physical headset playability remain unverified. Native gameplay actions run on the selected character's simulation update.
 
 The isolated launcher supports a private copy of a save whose name starts with `okvr-test-`. It requests that save after menu initialization without desktop input. See [development setup](docs/development.md). Its opt-in capture directory accepts `capture-request.txt` and writes both final eyes plus submission metadata. Diagnostic captures perform CPU readback and must not be used for performance claims.
 

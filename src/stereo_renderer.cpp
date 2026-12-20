@@ -92,6 +92,9 @@ struct StereoRenderer::Impl {
     struct Target {
         ComPtr<ID3D11Texture2D> original,eyes;
         ComPtr<ID3D11RenderTargetView> menuSurround;
+        ComPtr<ID3D11ShaderResourceView> sceneDepth;
+        uint64_t worldFrame{};
+        unsigned worldDepthDraws{};
         D3D11_TEXTURE2D_DESC desc{};
         // Stereo is authoritative only after an accepted write. A shared write
         // invalidates it, so old eye data cannot silently survive resource reuse.
@@ -201,6 +204,33 @@ struct StereoRenderer::Impl {
         }
         return view.Get();
     }
+    ID3D11ShaderResourceView* gearDepth(ID3D11Texture2D* eyes) {
+        if(!eyes)return nullptr;
+        D3D11_TEXTURE2D_DESC output{};eyes->GetDesc(&output);
+        Target* best=nullptr;
+        // Only this frame's world passes at full eye resolution are
+        // eligible. Ignore shadow, downsample, cleared and stale targets.
+        for(auto& entry:targets) {
+            auto& t=*entry.second;
+            if(!t.written || t.worldFrame!=frame || !t.worldDepthDraws ||
+               t.desc.Width!=output.Width || t.desc.Height!=output.Height || t.desc.MipLevels!=1)continue;
+            if(!best || t.worldDepthDraws>best->worldDepthDraws)best=&t;
+        }
+        if(!best)return nullptr;
+        if(!best->sceneDepth) {
+            D3D11_SHADER_RESOURCE_VIEW_DESC d{};
+            switch(resourceFormat(best->desc.Format)) {
+                case DXGI_FORMAT_R32_TYPELESS:d.Format=DXGI_FORMAT_R32_FLOAT;break;
+                case DXGI_FORMAT_R16_TYPELESS:d.Format=DXGI_FORMAT_R16_UNORM;break;
+                case DXGI_FORMAT_R24G8_TYPELESS:d.Format=DXGI_FORMAT_R24_UNORM_X8_TYPELESS;break;
+                case DXGI_FORMAT_R32G8X24_TYPELESS:d.Format=DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS;break;
+                default:return nullptr;
+            }
+            d.ViewDimension=D3D11_SRV_DIMENSION_TEXTURE2DARRAY;d.Texture2DArray={0,1,0,2};
+            if(FAILED(device->CreateShaderResourceView(best->eyes.Get(),&d,&best->sceneDepth)))return nullptr;
+        }
+        return best->sceneDepth.Get();
+    }
     void releaseIdleResourceViews() {
         // Cached array views retain the game's source texture. Let streamed
         // assets unload after they stop being sampled; recreate views on reuse.
@@ -234,7 +264,7 @@ struct StereoRenderer::Impl {
     void invalidate(ID3D11View* view) {
         if(!view) return;
         ComPtr<ID3D11Resource> resource;view->GetResource(&resource);ComPtr<ID3D11Texture2D> source;
-        if(SUCCEEDED(resource.As(&source))) if(auto target=find(source.Get())) {target->written=false;target->needsRefresh=true;}
+        if(SUCCEEDED(resource.As(&source))) if(auto target=find(source.Get())) {target->written=false;target->needsRefresh=true;target->worldDepthDraws=0;}
     }
 };
 StereoRenderer::StereoRenderer(ID3D11Device* device):impl_(std::make_unique<Impl>(device)) {}
@@ -251,7 +281,10 @@ void StereoRenderer::beginFrame(const Mat4 (&clipDelta)[2],const StereoLightingG
 }
 void StereoRenderer::passLabels(const char* vertex,const char* pixel) {
     impl_->diagnostic.labels(vertex,pixel);
-    if(pixel && *pixel) {impl_->deferredLighting=isDeferredLightingProgram(pixel);impl_->atmosphereFog=isAtmosphereFogProgram(pixel);}
+    if(pixel) {
+        impl_->deferredLighting=*pixel && isDeferredLightingProgram(pixel);
+        impl_->atmosphereFog=*pixel && isAtmosphereFogProgram(pixel);
+    }
 }
 void StereoRenderer::draw(StereoPass pass,void (*invoke)(void*),void* argument) {
     if(!invoke) throw std::invalid_argument("Missing original draw");
@@ -286,7 +319,14 @@ void StereoRenderer::draw(StereoPass pass,void (*invoke)(void*),void* argument) 
         auto& view=p.rtv(saved.rt[i].Get());targets[i]=view.eyes.Get();written[writtenCount++]=view.target;
     }
     ID3D11DepthStencilView* depth=nullptr;
-    if(saved.depth) {auto& view=p.dsv(saved.depth.Get());depth=view.eyes.Get();written[writtenCount++]=view.target;}
+    if(saved.depth) {
+        auto& view=p.dsv(saved.depth.Get());depth=view.eyes.Get();written[writtenCount++]=view.target;
+        if(!screen) {
+            auto& target=*view.target;
+            if(target.worldFrame!=p.frame) {target.worldFrame=p.frame;target.worldDepthDraws=0;}
+            ++target.worldDepthDraws;
+        }
+    }
     if(!writtenCount) throw std::runtime_error("Stereo draw has no color or depth target");
     uint32_t bits=0;auto resources=saved.resourcePointers;
     for(unsigned i=0;i<32;++i) if(slots&(1u<<i)) {
@@ -320,6 +360,7 @@ void StereoRenderer::cleared(ID3D11RenderTargetView* original,const float color[
 void StereoRenderer::cleared(ID3D11DepthStencilView* original,UINT flags,float depth,UINT8 stencil) {
     if(!original) return;auto& p=*impl_;auto source=texture(original);auto target=p.find(source.Get());if(!target) return;
     auto& view=p.dsv(original);p.context->ClearDepthStencilView(view.eyes.Get(),flags,depth,stencil);
+    if(flags&D3D11_CLEAR_DEPTH)target->worldDepthDraws=0;
 }
 void StereoRenderer::copied(ID3D11Resource* destination,ID3D11Resource* source) {
     auto& p=*impl_;ComPtr<ID3D11Texture2D> dst,src;
@@ -372,7 +413,11 @@ void StereoRenderer::reset() {
 const StereoRenderStats& StereoRenderer::stats() const {return impl_->stats;}
 bool StereoRenderer::uiReady() const {return impl_->ui->ready();}
 void StereoRenderer::compositeUi(ID3D11Texture2D* eyes,const Mat4 (&eyeVP)[2],const UiSurface& surface,const UiPointerResult& pointer) {impl_->ui->composite(eyes,eyeVP,surface,pointer);}
-void StereoRenderer::compositeUi(ID3D11Texture2D* eyes,const Mat4 (&eyeVP)[2],const std::vector<UiDraw>& panels) {impl_->ui->composite(eyes,eyeVP,panels);}
+void StereoRenderer::compositeUi(ID3D11Texture2D* eyes,const Mat4 (&eyeVP)[2],const std::vector<UiDraw>& panels) {
+    auto scene=impl_->gearDepth(eyes);
+    impl_->stats.gearDepth=scene!=nullptr;
+    impl_->ui->composite(eyes,eyeVP,panels,scene);
+}
 void StereoRenderer::uiDrawScope(uint64_t surfaceId){impl_->ui->select(surfaceId);}
 bool StereoRenderer::uiSurfaceReady(uint64_t surfaceId)const{return impl_->ui->ready(surfaceId);}
 }

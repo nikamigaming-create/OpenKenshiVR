@@ -21,11 +21,19 @@ void poseJson(std::ostream& out,const OkvrPose& p) {
 }
 void surfaceJson(std::ostream& out,const UiSurface& surface) {
     const auto& p=surface.pose;
-    out<<"{\"id\":"<<surface.id<<",\"capture_id\":"<<surface.captureId<<",\"interaction_group\":"<<surface.interactionGroup
+    out<<"{\"id\":"<<surface.id<<",\"shape\":"<<unsigned(surface.shape)<<",\"capture_id\":"<<surface.captureId<<",\"interaction_group\":"<<surface.interactionGroup
        <<",\"pose_xr_local\":{\"position\":["<<p.position.x<<','<<p.position.y<<','<<p.position.z
        <<"],\"orientation_xyzw\":["<<p.orientation.x<<','<<p.orientation.y<<','<<p.orientation.z<<','<<p.orientation.w<<"]}"
+       <<",\"radial_scale\":["<<surface.taper.center.x<<','<<surface.taper.center.y<<','<<surface.taper.center.z
+       <<','<<surface.taper.slope.x<<','<<surface.taper.slope.y<<','<<surface.taper.slope.z<<"]"
        <<",\"size_meters\":["<<surface.widthMeters<<','<<surface.heightMeters<<"],\"pixel_extent\":["<<surface.widthPixels<<','<<surface.heightPixels
-       <<"],\"crop_pixels\":["<<surface.cropX<<','<<surface.cropY<<','<<uiWidth(surface)<<','<<uiHeight(surface)<<"]}";
+       <<"],\"crop_pixels\":["<<surface.cropX<<','<<surface.cropY<<','<<uiWidth(surface)<<','<<uiHeight(surface)<<"]";
+    if(surface.mesh)out<<",\"mesh_vertices\":"<<surface.mesh->size();
+    const auto& r=surface.preview;
+    if(surface.contactHand)out<<",\"pack_contact_hand\":"<<surface.contactHand;
+    if(surface.turningFlap)out<<",\"turning_flap\":true";
+    else if(r.mode)out<<",\"footprint\":["<<r.left<<','<<r.top<<','<<r.right<<','<<r.bottom<<','<<r.mode<<']';
+    out<<'}';
 }
 void textJson(std::ostream& out,const char* value,size_t capacity) {
     out<<'"';for(const unsigned char* p=reinterpret_cast<const unsigned char*>(value);capacity && *p;++p,--capacity) {
@@ -43,7 +51,7 @@ bool finiteMetadata(const OkvrFrameInput& input,const OkvrGameState& game) {
        !finitePose(game.heldWeaponWorld) || !std::isfinite(game.worldScale))return false;
     for(unsigned i=0;i<2;++i) {
         if(!finitePose(input.hands[i].grip) || !finitePose(input.hands[i].aim) || !finitePose(input.eyePose[i]) ||
-           !finitePose(game.handTarget[i]) || !finitePose(game.handActual[i]) || !finitePose(game.handControllerWrist[i]) ||
+           !finitePose(game.handTarget[i]) || !finitePose(game.elbowActual[i]) || !finitePose(game.handActual[i]) || !finitePose(game.handControllerWrist[i]) ||
            !std::isfinite(input.hands[i].trigger) || !std::isfinite(input.hands[i].squeeze) ||
            !std::isfinite(game.handReachClamp[i]) || !std::isfinite(game.handSolveError[i]) ||
            !std::all_of(std::begin(input.eyeProjection[i]),std::end(input.eyeProjection[i]),[](float v){return std::isfinite(v);}))return false;
@@ -57,10 +65,24 @@ bool writeText(const std::wstring& path,const std::string& value) {
     FILE* file=nullptr;_wfopen_s(&file,path.c_str(),L"wb");if(!file)return false;
     const bool written=fwrite(value.data(),1,value.size(),file)==value.size();return fclose(file)==0 && written;
 }
+bool publishLatest(const std::wstring& temporary,const std::wstring& latest) {
+    // A diagnostic reader can briefly hold latest.json without delete
+    // sharing. Keep the per-frame record independent and bound the retry.
+    for(unsigned attempt=0;;++attempt) {
+        if(MoveFileExW(temporary.c_str(),latest.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH))return true;
+        const DWORD error=GetLastError();
+        if(attempt>=2 || (error!=ERROR_SHARING_VIOLATION && error!=ERROR_ACCESS_DENIED)) {
+            DeleteFileW(temporary.c_str());
+            SetLastError(error);
+            return false;
+        }
+        Sleep(1);
+    }
+}
 }
 void captureEyeImages(ID3D11DeviceContext* context,ID3D11Texture2D* eyes,
                       uint64_t frame,uint64_t submitted,const OkvrFrameInput& input,const OkvrGameState& game,
-                      const UiSurface* renderedSurfaces,unsigned renderedSurfaceCount) noexcept {
+                      const UiSurface* renderedSurfaces,unsigned renderedSurfaceCount,bool gearDepth) noexcept {
     try {
     if(submitted<3 || !context || !eyes)return;
     static ULONGLONG nextPoll=0;
@@ -77,8 +99,13 @@ void captureEyeImages(ID3D11DeviceContext* context,ID3D11Texture2D* eyes,
     if(renderedSurfaceCount>OKVR_MAX_UI_SURFACES || (renderedSurfaceCount && !renderedSurfaces)) {
         log("Eye capture rejected invalid rendered UI surface array");return;
     }
-    for(unsigned i=0;i<renderedSurfaceCount;++i)if(!uiSurfaceValid(renderedSurfaces[i])) {
-        log("Eye capture rejected invalid rendered UI surface metadata");return;
+    for(unsigned i=0;i<renderedSurfaceCount;++i) {
+        const auto& s=renderedSurfaces[i];
+        const auto& r=s.preview;
+        if(!uiSurfaceValid(s) || !std::isfinite(r.left) || !std::isfinite(r.top) ||
+           !std::isfinite(r.right) || !std::isfinite(r.bottom) || !std::isfinite(r.mode) || s.contactHand>2) {
+            log("Eye capture rejected invalid rendered UI surface metadata");return;
+        }
     }
     D3D11_TEXTURE2D_DESC desc{};eyes->GetDesc(&desc);
     const bool rgba=desc.Format==DXGI_FORMAT_R8G8B8A8_UNORM || desc.Format==DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
@@ -133,7 +160,8 @@ void captureEyeImages(ID3D11DeviceContext* context,ID3D11Texture2D* eyes,
             out<<"{\"grip_tracked\":"<<(sample.tracked?"true":"false")<<",\"aim_tracked\":"<<(sample.aimTracked?"true":"false")<<",\"grip_xr_local\":";poseJson(out,sample.grip);
             out<<",\"aim_xr_local\":";poseJson(out,sample.aim);out<<",\"controller_wrist_reference_xr_local\":";poseJson(out,game.handControllerWrist[hand]);
             out<<",\"solver_target_xr_local\":";poseJson(out,game.handTarget[hand]);
-            out<<",\"native_wrist_xr_local\":";poseJson(out,game.handActual[hand]);out<<",\"reach_clamp_m\":"<<game.handReachClamp[hand]<<",\"solve_error_m\":"<<game.handSolveError[hand]
+            out<<",\"native_wrist_xr_local\":";poseJson(out,game.handActual[hand]);
+            out<<",\"elbow_xr_local\":";poseJson(out,game.elbowActual[hand]);out<<",\"reach_clamp_m\":"<<game.handReachClamp[hand]<<",\"solve_error_m\":"<<game.handSolveError[hand]
                <<",\"trigger\":"<<sample.trigger<<",\"squeeze\":"<<sample.squeeze<<",\"primary\":"<<sample.primary<<",\"secondary\":"<<sample.secondary<<'}';
         }
         out<<"],\"eyes\":[";for(unsigned eye=0;eye<2;++eye) {
@@ -142,12 +170,31 @@ void captureEyeImages(ID3D11DeviceContext* context,ID3D11Texture2D* eyes,
         }
         out<<"],\"tracking_origin_valid\":"<<(game.trackingOriginValid?"true":"false")<<",\"units_per_meter\":"<<game.worldScale<<",\"tracking_origin_scene_relative\":";poseJson(out,game.trackingOrigin);
         out<<",\"tracking_origin_absolute\":";poseJson(out,game.absoluteTrackingOrigin);out<<",\"held_weapon_absolute\":";poseJson(out,game.heldWeaponWorld);
-        out<<",\"ui_surface_count\":"<<game.uiSurfaceCount<<",\"ui_target_id\":"<<input.uiTargetId<<",\"ui_interaction\":"<<(input.uiInteractionActive?"true":"false")
+        if(game.pack && game.pack->sectionCount && game.pack->sectionCount<=OKVR_PACK_SECTIONS && game.pack->itemCount<=OKVR_PACK_ITEMS) {
+            const auto& pack=*game.pack;
+            out<<",\"inventory\":{\"revision\":"<<pack.revision<<",\"sections\":[";
+            for(unsigned i=0;i<pack.sectionCount;++i) {
+                const auto& s=pack.sections[i];if(i)out<<',';
+                out<<"{\"section\":";textJson(out,s.name,sizeof(s.name));
+                out<<",\"cells\":["<<s.width<<','<<s.height<<"],\"bag\":"<<s.bag<<'}';
+            }
+            out<<"],\"items\":[";
+            for(unsigned i=0;i<pack.itemCount;++i) {
+                const auto& it=pack.items[i];if(i)out<<',';
+                out<<"{\"id\":"<<it.key.index<<",\"serial\":"<<it.key.serial<<",\"section\":"<<it.section
+                   <<",\"rect\":["<<it.x<<','<<it.y<<','<<it.width<<','<<it.height<<"],\"quantity\":"<<it.quantity<<'}';
+            }
+            out<<"]}";
+        }
+        out<<",\"gear_scene_depth\":"<<(gearDepth?"true":"false")
+           <<",\"ui_surface_count\":"<<game.uiSurfaceCount<<",\"ui_target_id\":"<<input.uiTargetId<<",\"ui_interaction\":"<<(input.uiInteractionActive?"true":"false")
            <<",\"ui_rendered_surfaces\":[";
         for(unsigned i=0;i<renderedSurfaceCount;++i){if(i)out<<',';surfaceJson(out,renderedSurfaces[i]);}
         out<<"],\"left\":\"pid-"<<GetCurrentProcessId()<<"-frame-"<<frame<<"-left.bmp\",\"right\":\"pid-"<<GetCurrentProcessId()<<"-frame-"<<frame<<"-right.bmp\"}\n";
         const auto record=root+L"\\pid-"+std::to_wstring(GetCurrentProcessId())+L"-frame-"+std::to_wstring(frame)+L".json";
-        if(writeText(record,out.str()) && writeText(temporary,out.str()) && MoveFileExW(temporary.c_str(),latest.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH))log("Captured both final eyes: frame=%llu submitted=%llu in-game=%u hands=%u weapon=%u",frame,submitted,game.inGame,game.handsReady,game.heldWeaponReady);
+        const auto json=out.str();
+        if(writeText(record,json) && writeText(temporary,json) && publishLatest(temporary,latest))
+            log("Captured both final eyes: frame=%llu submitted=%llu in-game=%u hands=%u weapon=%u",frame,submitted,game.inGame,game.handsReady,game.heldWeaponReady);
         else log("Eye images written but capture metadata publication failed: %lu",GetLastError());
     } else log("Eye capture failed while reading or writing pixels");
     } catch(const std::exception& error) {

@@ -1,0 +1,50 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+#include "game_bridge.h"
+
+// This exact predicate runs on both sides of the VC100 boundary. Never
+// translate a bad drop into an automatic search for another free rectangle.
+namespace okvr_pack {
+inline bool same(const OkvrObjectKey& a,const OkvrObjectKey& b) {
+    return a.type==b.type && a.container==b.container && a.containerSerial==b.containerSerial
+        && a.index==b.index && a.serial==b.serial;
+}
+inline bool insideSize(int w,int h) {return w>0 && w<=64 && h>0 && h<=64;}
+inline bool inside(const OkvrPackSection& section,int x,int y,int w,int h) {
+    return insideSize(section.width,section.height)
+        && x>=0 && y>=0 && w>0 && h>0 && w<=section.width && h<=section.height
+        && x<=section.width-w && y<=section.height-h;
+}
+enum Fit { Fits, Unchanged, Outside, WrongSlot, Occupied, Full, Unavailable, Stack, InHand };
+inline bool allowed(Fit fit){return fit==Fits || fit==Stack;}
+inline Fit check(const OkvrPackState& pack,unsigned index,unsigned destination,int x,int y) {
+    if(!pack.revision || pack.overflow || pack.sectionCount>OKVR_PACK_SECTIONS || pack.itemCount>OKVR_PACK_ITEMS
+        || index>=pack.itemCount || destination>=pack.sectionCount)return Unavailable;
+    const OkvrPackItem& what=pack.items[index];
+    const OkvrPackSection& section=pack.sections[destination];
+    if(what.section>=pack.sectionCount || !pack.sections[what.section].enabled || !section.enabled
+        || !inside(pack.sections[what.section],what.x,what.y,what.width,what.height))return Unavailable;
+    if(!(what.compatible&(1u<<destination)))return WrongSlot;
+    if(!inside(section,x,y,what.width,what.height))return Outside;
+    if(what.section==destination && what.x==x && what.y==y)return Unchanged;
+    int count=0;
+    for(unsigned j=0;j<pack.itemCount;++j) {
+        const OkvrPackItem& other=pack.items[j];
+        if(j==index || other.section!=destination)continue;
+        if(!inside(section,other.x,other.y,other.width,other.height))return Unavailable;
+        ++count;
+        if(other.x<x+what.width && x<other.x+other.width &&
+           other.y<y+what.height && y<other.y+other.height) {
+            if(what.stackInto[destination]==j+1 && other.x==x && other.y==y &&
+                other.width==what.width && other.height==what.height)return Stack;
+            return Occupied;
+        }
+    }
+    return section.limit>0 && count>=section.limit?Full:Fits;
+}
+inline bool validMove(const OkvrPackState& pack,const OkvrPackMove& move,const OkvrObjectKey& selected) {
+    return move.revision && move.revision==pack.revision && same(selected,pack.owner)
+        && allowed(check(pack,move.index,move.destination,move.x,move.y))
+        && same(move.item,pack.items[move.index].key);
+}
+}

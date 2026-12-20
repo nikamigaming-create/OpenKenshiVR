@@ -9,6 +9,7 @@
 #include <iostream>
 #include <iterator>
 #include <limits>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <type_traits>
@@ -202,6 +203,7 @@ void captureTests(ID3D11DeviceContext* context) {
         [](auto& i,auto&){i.eyeProjection[1][15]=std::numeric_limits<float>::quiet_NaN();},
         [](auto&,auto& g){g.handTarget[1].position[0]=std::numeric_limits<float>::infinity();},
         [](auto&,auto& g){g.handActual[0].orientation[3]=std::numeric_limits<float>::infinity();},
+        [](auto&,auto& g){g.elbowActual[1].position[0]=std::numeric_limits<float>::quiet_NaN();},
         [](auto&,auto& g){g.handControllerWrist[0].position[1]=std::numeric_limits<float>::quiet_NaN();},
         [](auto&,auto& g){g.handControllerWrist[1].orientation[2]=std::numeric_limits<float>::infinity();},
         [](auto&,auto& g){g.handReachClamp[0]=std::numeric_limits<float>::quiet_NaN();},
@@ -233,6 +235,10 @@ void captureTests(ID3D11DeviceContext* context) {
         [](auto& s){s.pose.position.x=std::numeric_limits<float>::quiet_NaN();},
         [](auto& s){s.pose.orientation.w=std::numeric_limits<float>::infinity();},
         [](auto& s){s.pose.orientation={0,0,0,0};},
+        [](auto& s){s.taper.slope.z=std::numeric_limits<float>::quiet_NaN();},
+        [](auto& s){s.preview.right=std::numeric_limits<float>::infinity();},
+        [](auto& s){s.preview.mode=std::numeric_limits<float>::quiet_NaN();},
+        [](auto& s){s.contactHand=3;},
         [](auto& s){s.widthMeters=std::numeric_limits<float>::quiet_NaN();},
         [](auto& s){s.heightMeters=std::numeric_limits<float>::infinity();},
         [](auto& s){s.widthMeters=0;},
@@ -252,17 +258,34 @@ void captureTests(ID3D11DeviceContext* context) {
     game.weaponName[0]='"';game.weaponName[1]='\\';game.weaponName[2]='\1';
     game.handControllerWrist[0].position[0]=.25f;game.handControllerWrist[0].orientation[3]=1;
     game.uiSurfaceCount=3;
-    Sleep(210);okvr::captureEyeImages(context,runtime.image.Get(),57,3,input,game,surfaces,2);
+    surfaces[0].shape=okvr::Shape::LeftCuff;
+    surfaces[0].taper={{.875f,0,.75f},{-.125f,.0625f,0}};
+    surfaces[1].shape=okvr::Shape::Pack;
+    surfaces[1].contactHand=2;
+    surfaces[1].mesh=std::make_shared<okvr::Mesh>(6);
+    surfaces[1].preview={4,0,16,8,3};
+    auto pack=std::make_unique<OkvrPackState>();
+    pack->revision=18;pack->sectionCount=1;pack->itemCount=1;
+    pack->sections[0]={8,4,7,0,1,0,1,"bag"};
+    pack->items[0]={{1,0,0,11,93},0,1,1,0,3,2,4,7,7,"Bundle"};
+    game.pack=pack.get();
+    Sleep(210);okvr::captureEyeImages(context,runtime.image.Get(),57,3,input,game,surfaces,2,true);
     require(!std::filesystem::exists(request),"Valid joined frame consumes request");
     std::ifstream metadata(directory.path/"latest.json");const std::string json{std::istreambuf_iterator<char>(metadata),std::istreambuf_iterator<char>()};
     const std::string expected="\"weapon_name\":\"\\\"\\\\\\u0001"+std::string(253,'q')+'"';
     require(json.find(expected)!=std::string::npos,"Capture JSON escapes and bounds an unterminated native name");
     require(json.find("\"source_input_frame\":57,\"source_game_frame\":57")!=std::string::npos,"Published metadata preserves joined frame IDs");
     require(json.find("\"controller_wrist_reference_xr_local\":{\"position\":[0.25,0,0],\"orientation_xyzw\":[0,0,0,1]}")!=std::string::npos,"Capture retains the original calibrated controller wrist reference separately from the final solver target");
-    const std::string expectedSurfaces="\"ui_rendered_surfaces\":["
-        "{\"id\":91,\"capture_id\":17,\"interaction_group\":42,\"pose_xr_local\":{\"position\":[0.25,-0.5,-1.25],\"orientation_xyzw\":[-0.5,0.5,0.5,0.5]},\"size_meters\":[0.5,0.25],\"pixel_extent\":[32,16],\"crop_pixels\":[2,1,20,10]},"
-        "{\"id\":92,\"capture_id\":0,\"interaction_group\":42,\"pose_xr_local\":{\"position\":[-0.125,0.375,-0.75],\"orientation_xyzw\":[0,0,0,1]},\"size_meters\":[0.25,0.125],\"pixel_extent\":[32,16],\"crop_pixels\":[0,0,32,16]}]";
+    const std::string expectedSurfaces=R"("ui_rendered_surfaces":[)"
+        R"({"id":91,"shape":1,"capture_id":17,"interaction_group":42,"pose_xr_local":{"position":[0.25,-0.5,-1.25],"orientation_xyzw":[-0.5,0.5,0.5,0.5]},)"
+        R"("radial_scale":[0.875,0,0.75,-0.125,0.0625,0],"size_meters":[0.5,0.25],"pixel_extent":[32,16],"crop_pixels":[2,1,20,10]},)"
+        R"({"id":92,"shape":3,"capture_id":0,"interaction_group":42,"pose_xr_local":{"position":[-0.125,0.375,-0.75],"orientation_xyzw":[0,0,0,1]},)"
+        R"("radial_scale":[1,0,1,0,0,0],"size_meters":[0.25,0.125],"pixel_extent":[32,16],"crop_pixels":[0,0,32,16],)"
+        R"("mesh_vertices":6,"pack_contact_hand":2,"footprint":[4,0,16,8,3]}])";
     require(json.find(expectedSurfaces)!=std::string::npos,"Capture retains this image's ordered rendered surface identity/pose/size and effective crop");
+    const std::string expectedItems=R"("inventory":{"revision":18,"sections":[{"section":"bag","cells":[8,4],"bag":1}],)"
+        R"("items":[{"id":11,"serial":93,"section":0,"rect":[1,0,3,2],"quantity":4}]},"gear_scene_depth":true)";
+    require(json.find(expectedItems)!=std::string::npos,"Capture lost the occupied cells, quantity, identity or depth flag");
     require(json.find("\"ui_surface_count\":3")!=std::string::npos,"Native descriptor count remains distinct from the two rendered surfaces");
     const auto prefix="pid-"+std::to_string(GetCurrentProcessId())+"-frame-57";
     for(const auto* suffix:{"-left.bmp","-right.bmp"}) {
@@ -274,12 +297,37 @@ void captureTests(ID3D11DeviceContext* context) {
     require(std::filesystem::exists(directory.path/(prefix+".json")),"Capture keeps per-frame immutable metadata");
     require(!std::filesystem::exists(directory.path/("latest-"+prefix+".tmp")),"Atomic metadata publication leaves no pending temp file");
     metadata.close();
+    game.pack=nullptr;
     input.frameId=game.frameId=58;std::ofstream(request)<<"capture\n";
     Sleep(210);okvr::captureEyeImages(context,runtime.image.Get(),58,4,input,game);
     require(!std::filesystem::exists(request),"Default no-composite snapshot consumes a valid next-frame request");
     std::ifstream emptyMetadata(directory.path/"latest.json");const std::string emptyJson{std::istreambuf_iterator<char>(emptyMetadata),std::istreambuf_iterator<char>()};
     require(emptyJson.find("\"source_input_frame\":58,\"source_game_frame\":58")!=std::string::npos,"Empty UI capture remains joined to the next source frame");
     require(emptyJson.find("\"ui_rendered_surfaces\":[]")!=std::string::npos && emptyJson.find("\"capture_id\":17")==std::string::npos,"No-composite capture never serializes the preceding rendered panels");
+    require(emptyJson.find("\"inventory\"")==std::string::npos && emptyJson.find("\"gear_scene_depth\":false")!=std::string::npos,
+        "An empty frame retained inventory or scene depth from a previous frame");
+    emptyMetadata.close();
+    // A live viewer may open latest without FILE_SHARE_DELETE. The new
+    // immutable frame must remain usable even if both retries expire.
+    const auto latest=directory.path/"latest.json";
+    HANDLE reader=CreateFileW(latest.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,0,nullptr);
+    require(reader!=INVALID_HANDLE_VALUE,"Cannot simulate a capture reader");
+    input.frameId=game.frameId=59;std::ofstream(request)<<"capture\n";
+    surfaces[1].turningFlap=true;
+    Sleep(210);okvr::captureEyeImages(context,runtime.image.Get(),59,5,input,game,surfaces,2,true);
+    CloseHandle(reader);
+    const auto locked="pid-"+std::to_string(GetCurrentProcessId())+"-frame-59";
+    std::ifstream frameRecord(directory.path/(locked+".json"));
+    const std::string frameJson{std::istreambuf_iterator<char>(frameRecord),std::istreambuf_iterator<char>()};
+    require(frameJson.find("\"turning_flap\":true")!=std::string::npos && frameJson.find("\"footprint\"")==std::string::npos,
+        "A locked latest file lost the per-frame record or a flap dwell retained a placement");
+    require(!std::filesystem::exists(directory.path/("latest-"+locked+".tmp")),"A locked publication left a pending file");
+    input.frameId=game.frameId=60;std::ofstream(request)<<"capture\n";
+    Sleep(210);okvr::captureEyeImages(context,runtime.image.Get(),60,6,input,game);
+    std::ifstream recovered(latest);
+    const std::string recoveredJson{std::istreambuf_iterator<char>(recovered),std::istreambuf_iterator<char>()};
+    require(recoveredJson.find("\"source_input_frame\":60,\"source_game_frame\":60")!=std::string::npos,
+        "A capture reader blocked subsequent publication");
 }
 }
 int main() {

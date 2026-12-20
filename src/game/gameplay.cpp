@@ -34,6 +34,8 @@ namespace {
 void (*pulse)(uint32_t,float,float)=0;void (*note)(const char*)=0;
 hand owner,item;
 bool moving=false,wasActive=false,previousValid=false;
+bool lastTurnHeadingValid=false;
+Ogre::Quaternion lastTurnHeading=Ogre::Quaternion::IDENTITY;
 GameplayButtonGate triggerButton,interactButton,weaponButton;
 Ogre::Vector3 previousStart,previousEnd;
 OkvrPose previousTrackingOrigin={};
@@ -326,23 +328,28 @@ void movementHook(CharMovement* movement,float dt) {
     AcquireSRWLockShared(&controlLock);bool relevant=sameKey(controlOwner,self->getHandle());ReleaseSRWLockShared(&controlLock);
     AcquireSRWLockShared(&inputLock);relevant=relevant || (actionCount && sameKey(actionPackets[actionCount-1].input.rigCharacterKey,self->getHandle()));ReleaseSRWLockShared(&inputLock);
     if(!relevant){movementOriginal(movement,dt);return;}
-    AcquireSRWLockExclusive(&actionLock);
-    try {
-        ActionPacket batch[32];unsigned count=0;bool cancel=false;
-        AcquireSRWLockExclusive(&inputLock);
-        cancel=actionCancel;
-        const bool mine=self && actionCount && sameKey(actionPackets[actionCount-1].input.rigCharacterKey,self->getHandle());
-        if(mine){count=actionCount;for(unsigned i=0;i<count;++i)batch[i]=actionPackets[i];actionCount=0;actionCancel=false;}
-        ReleaseSRWLockExclusive(&inputLock);
-        const bool ownsMovement=self && wasActive && sameHandle(owner,self->getHandle());
-        if(ownsMovement && (cancel || !freshControl(self))) cancelGameplay();
-        const ULONGLONG now=GetTickCount64();
-        for(unsigned i=0;i<count;++i) {
-            if(now-batch[i].submitted>GAMEPLAY_INPUT_TIMEOUT_MS || !_finite(dt) || dt<=0) {cancelGameplay();continue;}
-            updateGameplay(batch[i].input,batch[i].state,self);
-        }
-    } catch(...) {cancelGameplay();if(note)note("Native actions cancelled after update failure");}
-    ReleaseSRWLockExclusive(&actionLock);
+    {
+        struct ActionLockGuard {
+            SRWLOCK* lock;
+            explicit ActionLockGuard(SRWLOCK* l):lock(l){AcquireSRWLockExclusive(lock);}
+            ~ActionLockGuard(){ReleaseSRWLockExclusive(lock);}
+        } lockGuard(&actionLock);
+        try {
+            ActionPacket batch[32];unsigned count=0;bool cancel=false;
+            AcquireSRWLockExclusive(&inputLock);
+            cancel=actionCancel;
+            const bool mine=self && actionCount && sameKey(actionPackets[actionCount-1].input.rigCharacterKey,self->getHandle());
+            if(mine){count=actionCount;for(unsigned i=0;i<count;++i)batch[i]=actionPackets[i];actionCount=0;actionCancel=false;}
+            ReleaseSRWLockExclusive(&inputLock);
+            const bool ownsMovement=self && wasActive && sameHandle(owner,self->getHandle());
+            if(ownsMovement && (cancel || !freshControl(self))) cancelGameplay();
+            const ULONGLONG now=GetTickCount64();
+            for(unsigned i=0;i<count;++i) {
+                if(now-batch[i].submitted>GAMEPLAY_INPUT_TIMEOUT_MS || !_finite(dt) || dt<=0) {cancelGameplay();continue;}
+                updateGameplay(batch[i].input,batch[i].state,self);
+            }
+        } catch(...) {cancelGameplay();if(note)note("Native actions cancelled after update failure");}
+    }
     movementOriginal(movement,dt);
 }
 struct GunPoseScope {
@@ -441,7 +448,7 @@ void submitGameplay(const OkvrFrameInput& input,const OkvrGameState& state) {
     ActionPacket& packet=actionPackets[actionCount++];packet.input=input;packet.state=state;packet.submitted=GetTickCount64();
     ReleaseSRWLockExclusive(&inputLock);
 }
-void cancelGameplay(){disableGameplay();stopMovement();stopRanged();wasActive=false;triggerButton.reset();interactButton.reset();weaponButton.reset();previousValid=false;previousTime=0;previousFrame=0;}
+void cancelGameplay(){disableGameplay();stopMovement();stopRanged();wasActive=false;lastTurnHeadingValid=false;triggerButton.reset();interactButton.reset();weaponButton.reset();previousValid=false;previousTime=0;previousFrame=0;}
 void updateGameplay(const OkvrFrameInput& input,const OkvrGameState& state,Character* self) {
     const bool blocked=gameplayActionsBlocked(state,input,ou && ou->isPaused());
     const bool selected=self && ou && ou->player && sameHandle(ou->player->selectedCharacter,self->getHandle());
@@ -461,7 +468,7 @@ void updateGameplay(const OkvrFrameInput& input,const OkvrGameState& state,Chara
     const bool weaponEdge=weaponButton.update(rightTracked,rightInput.secondary!=0);
     wasActive=true;previousFrame=input.frameId;
     GunClass* nativeGun=self->rangedCombat?self->rangedCombat->getGun():0;
-    const bool mountedTurret=nativeGun && nativeGun->isTurret();
+    const bool mountedTurret=(nativeGun && nativeGun->isTurret()) || self->isUsingTurret.isValid();
     if(weaponEdge && !mountedTurret) {
         previousValid=false;stopRanged();
         if(self->getCurrentWeapon()) {
@@ -528,7 +535,26 @@ void updateGameplay(const OkvrFrameInput& input,const OkvrGameState& state,Chara
                 moving=true;
             } else stopMovement();
         } else stopMovement();
-    } else stopMovement();
+    } else {
+        stopMovement();
+        const bool headingChanged=lastTurnHeadingValid && std::abs(rotation.Dot(lastTurnHeading))<.999f;
+        if(headingChanged) {
+            if(CharMovement* movement=self->getMovement()) {
+                const bool allowed=gameplayIdleFaceAllowed(
+                    movement->isIdle(),
+                    self->isInCombatMode(true,true),
+                    movement->movementMode==MOVE_NORMAL,
+                    movement->animationOverride || movement->isTrackingAnimationMode(),
+                    self->inSomething!=IN_NOTHING,
+                    self->isBeingCarried());
+                if(allowed) {
+                    Ogre::Vector3 forward=rotation*Ogre::Vector3::NEGATIVE_UNIT_Z;forward.y=0;
+                    if(forward.normalise()>.001f) movement->faceDirection(forward);
+                }
+            }
+        }
+    }
+    lastTurnHeading=rotation;lastTurnHeadingValid=true;
     Weapon* weapon=self->getCurrentWeapon();const bool itemChanged=weapon?!sameHandle(item,weapon->getHandle()):item.isValid();
     if(itemChanged) {stopRanged();item=weapon?weapon->getHandle():hand();previousValid=false;nextStrike=0;triggerButton.reset();triggerEdge=false;}
     const bool weaponValid=!weapon || (input.heldWeaponValid && sameKey(input.heldWeaponKey,weapon->getHandle()) && poseValid(input.heldWeaponWorld));
@@ -536,10 +562,10 @@ void updateGameplay(const OkvrFrameInput& input,const OkvrGameState& state,Chara
     GunClass* gun=crossbow?weapon->isCrossbow()->gunClass:0;
     RangedCombatClass* ranged=self->rangedCombat;
     Ogre::Vector3 start=Ogre::Vector3::ZERO,end=Ogre::Vector3::ZERO;
-    bool meleeValid=!weapon || input.meleeShapeValid;
+    bool meleeValid=weapon ? (input.meleeShapeValid!=0) : ((state.handsReady&2)!=0 && poseValid(state.handActual[1]));
     if(!crossbow && weaponValid && meleeValid && rightTracked) {
         if(weapon){start=vec(input.meleeStart);end=vec(input.meleeEnd);}
-        else start=end=origin+rotation*(vec(rightInput.grip.position)*units);
+        else start=end=origin+rotation*(vec(state.handActual[1].position)*units);
         meleeValid=finite(start) && finite(end);
     }
     GameplayCombatInput combatInput;
@@ -557,7 +583,7 @@ void updateGameplay(const OkvrFrameInput& input,const OkvrGameState& state,Chara
         if(combatMode!=GAMEPLAY_COMBAT_CROSSBOW) {triggerButton.reset();stopRanged();return;}
         if(!ranged->isInRangedCombatMode()){ranged->setup(0,STAT_CROSSBOWS);ownsRangedMode=true;}
         ranged->updateNeededMsg=true;
-        const auto start=origin+rotation*(vec(rightInput.aim.position)*units);
+        const auto start=vec(input.heldWeaponWorld.position);
         const auto direction=rotation*quat(rightInput.aim.orientation)*Ogre::Vector3::NEGATIVE_UNIT_Z;
         const auto aim=start+direction*weapon->isCrossbow()->getRangeInUnits();
         if(triggerEdge && GetTickCount64()>=nextShot && gun->isActive()&&!gun->isReloading()&&!ranged->_isReloading&&gun->numShotsCurrent>0) {
