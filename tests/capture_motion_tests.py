@@ -210,7 +210,8 @@ class RecorderTests(unittest.TestCase):
     def fixture(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
-        return Simulator(Path(directory.name))
+        # The recorder resolves its paths; hosted runners use a short-name TEMP.
+        return Simulator(Path(directory.name).resolve())
 
     def test_consumed_neutral_pose_with_lost_ack_is_redelivered_with_same_sequence(self):
         simulator = self.fixture()
