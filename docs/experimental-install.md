@@ -2,7 +2,8 @@
 
 This is a local experimental candidate, not a verified playable release.
 Physical headset acceptance, broad gameplay and controller-directed turret
-aiming/firing have not passed. Hand closure remains off by default. The supplied
+aiming/firing have not passed. Hand closure is on by default and has been reviewed
+only on the human-male Iron Club fixture. The supplied
 INI leaves experimental stereo disabled; enabling it is an explicit diagnostic
 opt-in. Consult the source archive's acceptance matrix before testing.
 
@@ -15,8 +16,9 @@ source archive hashes, build receipt, supported executable and experimental
 status. Each archive has its own file inventory and SHA-256 checks. Do not mix
 modules from different candidates. No installer runs when extracting them.
 
-The binary archive contains only the project's two DLLs, default INI, these
-instructions, manifest and license notices. It contains no game executable,
+The binary archive contains only the project's two DLLs, the modelled VR gear
+in `OpenKenshiVR/gear/`, default INI, these instructions, manifest and license
+notices. It contains no game executable,
 assets, saves, reference-mod DLLs, compiler, SDK DLLs or Microsoft runtime.
 The OpenXR loader is statically linked and requires no separate loader DLL.
 Dependency sources retain their upstream licenses; no game-fix shader collection
@@ -46,7 +48,8 @@ Close the isolated game before any staging step. Extract the project source
 archive into a new work directory and the binary archive into a separate package
 directory. Verify the binary files against `RELEASE-MANIFEST.json`, then copy
 only `OpenKenshiVR.dll` and `OpenKenshiVR_Game.dll` into the work directory's
-`build/Release/`. Keep the supplied default INI at `config/OpenKenshiVR.ini`.
+`build/Release/`. Copy the five `OpenKenshiVR/gear/*.okg` files into
+`build/Release/gear/`. Without them simpler built-in shapes appear. Keep the supplied default INI at `config/OpenKenshiVR.ini`.
 
 Acquire `RE_Kenshi_v0.3.5_loose.zip` from the upstream
 [v0.3.5 release](https://github.com/BFrizzleFoShizzle/RE_Kenshi/releases/tag/v0.3.5).
@@ -79,8 +82,8 @@ To opt into a headset diagnostic run after checking the known limitations:
 
 The launch check validates the staged pair, manifest, configuration, Steam and
 runtime prerequisites. Passing it is not game or headset acceptance. Use a
-private copy of a save, or an explicitly disposable test game. Do not pass
-`-RigHandCurl` for a baseline run; that feature remains separately gated.
+private copy of a save, or an explicitly disposable test game. Pass
+`-RigHandCurl:$false` to compare against open hands.
 
 To disable VR, close the isolated process and run `stage-build.ps1` without
 `-Stereo`; this restores the passive default INI. To return to the original
@@ -96,7 +99,7 @@ Commit the intended source first. The following steps build and package without
 staging, launching, publishing or modifying a game:
 
 ```powershell
-.\scripts\build-candidate.ps1
+.\scripts\build-candidate.ps1   # needs Blender; add -Blender PATH if it is not found
 python tests/source_policy_tests.py
 python tests/capture_motion_tests.py
 python tests/candidate_package_tests.py

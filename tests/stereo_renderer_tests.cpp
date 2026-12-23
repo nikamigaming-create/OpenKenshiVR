@@ -471,6 +471,25 @@ int main(int argc,char** argv) {
         if(g.intercepted)okvr::selectStereoRenderer(g.context.Get(),g.renderer.get());
         require(g.renderer->stats().gearDepth,"Missing current scene depth");
         for(unsigned eye=0;eye<2;++eye)g.expect(geometry,eye,16,16,0xffff0000,"World depth should hide physical gear");
+        // An open book is read in front of furniture, but the reader's own
+        // hand still passes in front of the page. Half depth lies at -.2 m.
+        auto page=prop;page.shape=okvr::Shape::Book;page.id=page.captureId=OKVR_BOOK_ID;
+        page.widthPixels=okvr::bookWidth;page.heightPixels=okvr::bookHeight;page.heightMeters=page.widthMeters/1.5f;
+        okvr::WristState text;text.book=true;
+        okvr::UiArms arms;
+        auto look=[&](bool hidden,const char* what) {
+            if(g.intercepted)okvr::selectStereoRenderer(nullptr,nullptr);
+            g.renderer->compositeUi(finalEyes,eyes,std::vector<okvr::UiDraw>{{page,{},&text}},&arms);
+            if(g.intercepted)okvr::selectStereoRenderer(g.context.Get(),g.renderer.get());
+            for(unsigned eye=0;eye<2;++eye)require((g.pixel(finalEyes,eye,16,16)==0xffff0000)==hidden,what);
+        };
+        arms.arm[1]={{0,-.3f,-.15f},{0,-.02f,-.2f},{0,.1f,-.2f},true};
+        look(true,"The player's hand vanished behind a page");
+        arms.arm[1].valid=false;
+        look(false,"Furniture cut through an open book");
+        if(g.intercepted)okvr::selectStereoRenderer(nullptr,nullptr);
+        g.renderer->compositeUi(finalEyes,eyes,std::vector<okvr::UiDraw>{{rightPanel,{}}});
+        if(g.intercepted)okvr::selectStereoRenderer(g.context.Get(),g.renderer.get());
         g.clear(depth);
         // Looking along the cuff must retain the underlying arm color.
         // An opaque rear panel would otherwise cover the native wrist.

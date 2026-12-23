@@ -114,7 +114,8 @@ public:
 private:
     bool armed_;
 };
-// Grip forward is -Z and the back of the hand is +Y. The bind forearm direction
+// Fingers point along -Z and the thumb along +Y (the host has already turned
+// the controller grip into this hand frame). The bind forearm direction
 // supplies the hand's long axis independently of any finger articulation.
 inline bool wristCalibration(Ogre::Vector3 forward,Ogre::Vector3 up,Ogre::Quaternion& calibration) {
     if(forward.normalise()<.0001f)return false;
@@ -203,6 +204,26 @@ inline bool fitCuffEllipse(const std::vector<Ogre::Vector3>& samples,float lengt
     }
     return best<length && best>length*.055f && result.radius<length*.29f &&
         best>result.radius*.55f && result.center.length()<result.radius*.65f;
+}
+// The smallest centred view (vertical angle, width over height) containing an
+// off-centre OpenGL projection.
+inline bool shadowView(const float (&projection)[16],float& fovy,float& aspect) {
+    if(!(projection[0]>.01f && projection[5]>.01f && projection[14]==-1.f))return false;
+    const float x=(1+std::abs(projection[2]))/projection[0],y=(1+std::abs(projection[6]))/projection[5];
+    if(!(x<20 && y<20))return false;
+    fovy=2*std::atan(y);aspect=x/y;
+    return true;
+}
+// Nobody reaches with a fixed shoulder. Past a nearly straight arm the
+// shoulder follows the hand, as it does when a real one leans into a reach.
+// It starts from zero, so an arm within reach is untouched.
+inline Ogre::Vector3 reachingShoulder(const Ogre::Vector3& shoulder,const Ogre::Vector3& elbow,
+                                      const Ogre::Vector3& wrist,const Ogre::Vector3& target) {
+    const float length=(elbow-shoulder).length()+(wrist-elbow).length();
+    Ogre::Vector3 way=target-shoulder;
+    const float distance=way.normalise(),missing=distance-length*.985f;
+    if(!(length>.001f) || !(missing>0))return shoulder;
+    return shoulder+way*std::min(missing,length*.75f);
 }
 inline bool solveArm(const Ogre::Vector3& shoulder,const Ogre::Vector3& oldElbow,
                      const Ogre::Vector3& oldWrist,const Ogre::Vector3& target,

@@ -2,6 +2,7 @@
 #include "game/gameplay_input.hpp"
 #include <cstdlib>
 #include <iostream>
+#include <limits>
 
 namespace {
 void require(bool value,const char* message) {if(!value){std::cerr<<message<<'\n';std::exit(1);}}
@@ -157,6 +158,9 @@ int main() {
     }
     require(gameplayMoveIntent(head(),1,1,intent) && close(intent.amount,1),"Diagonal movement must not exceed maximum speed");
     require(gameplayMoveIntent(head(),.8f,.8f,intent) && close(intent.amount,1),"Intermediate diagonal movement past unit radius must clamp cleanly");
+    require(!gameplayBodyTurn(.8f,false) && gameplayBodyTurn(.5f,false) && gameplayBodyTurn(-1.f,false),"The body must ignore glances and follow a real turn");
+    require(gameplayBodyTurn(.8f,true) && !gameplayBodyTurn(.99f,true),"A started turn must finish facing the gaze");
+    require(!gameplayBodyTurn(std::numeric_limits<float>::quiet_NaN(),true),"An invalid heading must not turn the body");
     require(gameplayIdleFaceAllowed(true,false,true,false,false,false),"Idle normal movement must permit snap-turn facing alignment");
     require(!gameplayIdleFaceAllowed(false,false,true,false,false,false),"Active AI pathing must not be overridden by idle facing");
     require(!gameplayIdleFaceAllowed(true,true,true,false,false,false),"Combat mode must not be overridden by idle facing");

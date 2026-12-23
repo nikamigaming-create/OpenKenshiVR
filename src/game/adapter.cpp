@@ -13,6 +13,7 @@
 #include <kenshi/Character.h>
 #include <kenshi/KingOfRenderThread.h>
 #include <kenshi/Renderer.h>
+#include <kenshi/OptionsHolder.h>
 #include <kenshi/CameraClass.h>
 #include <kenshi/Appearance.h>
 #include <kenshi/Gear.h>
@@ -61,7 +62,21 @@ void weaponState(Character* character,OkvrGameState* output) {
 }
 void note(const char* text) { if(services.log) services.log(text); }
 bool (*originalSetupConfig)(Renderer*)=0;
+bool envFlag(const char* name) {
+    char text[8]={};return GetEnvironmentVariableA(name,text,sizeof(text)) && text[0]=='1';
+}
+// Kenshi's warped shadow map puts the player in its corner and covers about 45
+// degrees to each side of the view, so a headset sees where it ends. Cascades
+// follow the view instead. The renderer reads this once, while it starts.
+void chooseShadows() {
+    if(!envFlag("OKVR_CASCADE_SHADOWS"))return;
+    if(!options) {note("Shadow method unchanged: game options are not loaded yet");return;}
+    if(options->shadowMode!=2)return;
+    options->shadowMode=1;note("Shadow method: cascades for this session (settings.cfg asks for warped)");
+}
 bool setupConfig(Renderer* renderer) {
+    struct Shadows {~Shadows(){chooseShadows();}} afterwards;
+    if(!envFlag("OKVR_SKIP_LAUNCHER"))return originalSetupConfig(renderer);
     // Opt-in test/VR bootstrap using OGRE's saved renderer settings. This does
     // not generate a mouse/key event or count as a launcher interaction test.
     if(!started) return originalSetupConfig(renderer);
@@ -81,8 +96,7 @@ extern "C" __declspec(dllexport) int OKVR_Game_Start(const OkvrHostServices* hos
     char message[256];
     sprintf_s(message,"VC100 game adapter ready: string=%u hand=%u CameraClass=%u Renderer=%u",unsigned(sizeof(std::string)),unsigned(sizeof(hand)),unsigned(sizeof(CameraClass)),unsigned(sizeof(Renderer)));
     note(message);
-    char skip[8]={};
-    if(!configHooked && GetEnvironmentVariableA("OKVR_SKIP_LAUNCHER",skip,sizeof(skip)) && skip[0]=='1') {
+    if(!configHooked && (envFlag("OKVR_SKIP_LAUNCHER") || envFlag("OKVR_CASCADE_SHADOWS"))) {
         if(KenshiLib::AddHook(KenshiLib::GetRealAddress(&Renderer::setupConfig),setupConfig,&originalSetupConfig)!=KenshiLib::SUCCESS) {
             note("Cannot install saved-configuration bootstrap"); return -3;
         }
@@ -99,9 +113,9 @@ extern "C" __declspec(dllexport) int OKVR_Game_Start(const OkvrHostServices* hos
 
 static int beginFrame(const OkvrFrameInput* input,OkvrGameState* output) {
     if(!started || !input || !output || input->abi!=OKVR_GAME_ABI || input->size!=sizeof(*input) || output->size!=sizeof(*output)) return 0;
-    OkvrPackState* pack=output->pack;
+    OkvrPackState* pack=output->pack;OkvrSlateState* slate=output->slate;OkvrRosterState* roster=output->roster;OkvrTradeState* trade=output->trade;
     memset(output,0,sizeof(*output));
-    output->pack=pack;
+    output->pack=pack;output->slate=slate;output->roster=roster;output->trade=trade;
     output->size=sizeof(*output); output->abi=OKVR_GAME_ABI; output->frameId=input->frameId;
     okvr_game::readUiStatus(*output);
     okvr_game::readUiSurfaces(*output);
@@ -113,13 +127,14 @@ static int beginFrame(const OkvrFrameInput* input,OkvrGameState* output) {
     output->cameraFar=camera->getFarClipDistance();
     output->worldScale=1;
     output->gamePaused=ou && ou->isPaused();
+    output->gameSpeed=ou?ou->getFrameSpeedMultiplier():0;
     Character* character=ou && ou->initialized && ou->player ? ou->player->selectedCharacter.getCharacter() : 0;
     if(character && character->isDestroyed()) character=0;
     if(character) {
         output->inGame=1;
         output->characterKey=objectKey(character->getHandle());
         output->characterId=(uint64_t(output->characterKey.serial)<<32)|output->characterKey.index;
-        if(!output->loading && !output->uiModal && !output->uiCharacterEditor && !output->uiDialogue && !output->uiContext
+        if(!output->loading && !output->uiModal && !output->uiCharacterEditor && ((!output->uiDialogue && !output->uiContext) || (slate && slate->mode))
             && output->uiSurfaceCount<OKVR_MAX_UI_SURFACES) {
             OkvrUiSurfaceInfo& wrist=output->uiSurfaces[output->uiSurfaceCount++];
             wrist.id=OKVR_WRIST_ID;wrist.kind=OKVR_SURFACE_WRIST;
@@ -128,7 +143,7 @@ static int beginFrame(const OkvrFrameInput* input,OkvrGameState* output) {
                 OkvrUiSurfaceInfo& right=output->uiSurfaces[output->uiSurfaceCount++];
                 right=wrist;right.id=OKVR_RIGHT_WRIST_ID;
             }
-            if(output->uiSurfaceCount<OKVR_MAX_UI_SURFACES) {
+            if(!output->uiDialogue && !output->uiContext && output->uiSurfaceCount<OKVR_MAX_UI_SURFACES) {
                 OkvrUiSurfaceInfo& book=output->uiSurfaces[output->uiSurfaceCount++];
                 book.id=OKVR_BOOK_ID;book.kind=OKVR_SURFACE_BOOK;
                 strcpy_s(book.name,"Field guide");
@@ -142,6 +157,12 @@ static int beginFrame(const OkvrFrameInput* input,OkvrGameState* output) {
                 output->blood=medical->blood;output->maxBlood=medical->getMaxBlood();
                 output->hunger=100.f*medical->hunger;output->vitalsValid=1;
             }
+        }
+        if(slate && slate->mode && !output->loading && !output->uiModal && !output->uiCharacterEditor
+            && (output->uiDialogue || output->uiContext) && output->uiSurfaceCount<OKVR_MAX_UI_SURFACES) {
+            OkvrUiSurfaceInfo& sheet=output->uiSurfaces[output->uiSurfaceCount++];
+            memset(&sheet,0,sizeof(sheet));
+            sheet.id=OKVR_SLATE_ID;sheet.kind=OKVR_SURFACE_SLATE;strcpy_s(sheet.name,"Slate");
         }
         output->characterCanAct=character->isPlayerCharacter() && !character->isDead() && !character->isUnconcious();
         const Ogre::Vector3& p=character->getPosition();

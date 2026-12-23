@@ -15,6 +15,7 @@
 #include <kenshi/PlayerInterface.h>
 #include <kenshi/gui/ForgottenGUI.h>
 #include <kenshi/gui/TitleScreen.h>
+#include <kenshi/Inventory.h>
 #include <kenshi/gui/InventoryGUI.h>
 #include "pack.hpp"
 #include <kenshi/gui/DialogueWindow.h>
@@ -27,6 +28,8 @@
 #include "ui_input.hpp"
 #include "gameplay.hpp"
 #include "ui_surfaces.hpp"
+#include "slate.hpp"
+#include <cstddef>
 namespace okvr_game {
 namespace {
 unsigned held=0;
@@ -43,6 +46,11 @@ bool hooked=false,enabled=false,cancelPending=false;
 OkvrObjectKey contextTarget={};uint32_t contextWidth=0,contextHeight=0;bool contextPending=false;
 OkvrGameState status={};
 OkvrPackState packStatus={},nextPack={};
+OkvrTradeState tradeStatus={},nextTrade={};
+ULONGLONG tradeAfter=0;unsigned tradeSerial=0,tradeResult=0,tradeMode=0;
+OkvrSlateState slateStatus={},nextSlate={};
+OkvrRosterState rosterStatus={},nextRoster={};
+ULONGLONG rosterAfter=0;
 void (*note)(const char*)=0;
 char testSave[128]={};bool testLoadAttempted=false;ULONGLONG testLoadAfter=0;unsigned uiTicks=0;
 char testStart[128]={};bool testEditorConfirmed=false,testFixtureSaved=false;ULONGLONG testEditorAfter=0,testSaveAfter=0;
@@ -122,7 +130,8 @@ static bool updateUi(const OkvrFrameInput& input,OkvrGameState& output,Character
     context.loading=output.loading!=0;context.modal=(gui && gui->hasModalMessage()) || (manager && manager->isModalAny());
     context.editor=gui && gui->isCharacterEditorMode();
     const UiShortcutActions actions=shortcutRouter.update(input,context);
-    unsigned pressed=actions.menus,replyPressed=actions.replies;
+    // The skill shortcut now opens the journal on the host side.
+    unsigned pressed=actions.menus&1,replyPressed=actions.replies;
     const bool contextOpen=InterlockedCompareExchange(&vrContextOpen,0,0)!=0 && ou && ou->player && ou->player->contextMenu.isVisible();
     const unsigned dismissEdge=contextDismiss.update(enabled && contextOpen && input.hands[1].tracked,input.hands[1].secondary?1u:0u);
     if(dismissEdge) {
@@ -133,12 +142,60 @@ static bool updateUi(const OkvrFrameInput& input,OkvrGameState& output,Character
     if(packReleaseAllowed(input,context) && ou && !held &&
         !(ou->player && ou->player->contextMenu.isVisible())) {
         InventoryGUI* pack=gui->getInventoryWindow(character->getHandle());
+        if(input.tradeMode) {
+            InventoryGUI* partner=tradePartner(pack);
+            const bool take=input.tradeMode==OKVR_TRADE_TAKE;
+            InventoryGUI* source=take?partner:pack;
+            unsigned result=InventoryGUI::TradeResult::ERROR_INVALID;
+            const int before=pack && pack->getInventory()?pack->getInventory()->getMoney():0;
+            if(partner && matchesUiSurface(input.uiTargetId,source->getWidget()))
+                result=tradeItem(pack,partner,character,packStatus,tradeStatus,input.tradeMode,input.tradeMove);
+            ++tradeSerial;tradeResult=result;tradeMode=input.tradeMode;tradeAfter=0;
+            if(note) {
+                char msg[200];sprintf_s(msg,"VR trade: %s item=%u result=%u money %d -> %d",take?"take":"give",
+                    input.tradeMove.item.index,result,before,pack && pack->getInventory()?pack->getInventory()->getMoney():0);note(msg);
+            }
+        } else {
         const OkvrPackMove& move=input.packMove;
         const bool placed=pack && matchesUiSurface(input.uiTargetId,pack->getWidget()) &&
             movePackItem(pack,character,packStatus,move);
         if(note) {
             char msg[150];sprintf_s(msg,"VR pack: %s item=%u section=%u cell=%d,%d",
                 placed?"placed":"cancelled",move.item.index,move.destination,move.x,move.y);note(msg);
+        }
+        }
+    }
+    if(input.tradeMode==OKVR_TRADE_CLOSE && !held && gui && handheldRequestAllowed(input,context,OKVR_TRADE_ID)) {
+        gui->closeTradeWindow();
+        if(note)note("VR trade: closed");
+        requestGameplayCancel(true);
+        return true;
+    }
+    if((input.slateLine || input.slateDismiss) && !held && input.slateRevision==slateStatus.revision &&
+        handheldRequestAllowed(input,context,OKVR_SLATE_ID)) {
+        releaseButtons();
+        bool done=false;
+        if(input.slateLine) {
+            ContextCallGuard guard;
+            done=chooseSlateLine(slateStatus,input.slateLine);
+        } else if(contextOpen){closeVrContext();done=true;}
+        if(note) {
+            char msg[150];sprintf_s(msg,"VR slate: %s mode=%u line=%u",done?"accepted":"stale",slateStatus.mode,input.slateLine);note(msg);
+        }
+        requestGameplayCancel(true);
+        return true;
+    }
+    if((input.selectValid || input.speedRequest) && !held && handheldRequestAllowed(input,context,OKVR_BOOK_ID)) {
+        if(input.selectValid) {
+            const bool done=selectSquadMember(input.selectMember);
+            if(note)note(done?"VR journal: squad member selected":"VR journal: squad member unavailable");
+            requestGameplayCancel(true);
+            return true;
+        }
+        if(ou && (input.speedRequest==1 || input.speedRequest==2 || input.speedRequest==5)) {
+            if(ou->isPaused())ou->userPause(false);
+            ou->setGameSpeed(float(input.speedRequest),true);
+            if(note){char msg[100];sprintf_s(msg,"VR journal: time x%u, native now %.2f",input.speedRequest,ou->getFrameSpeedMultiplier());note(msg);}
         }
     }
     if(input.wristAction && character && gui && ou && !held && !(ou->player && ou->player->contextMenu.isVisible())) {
@@ -275,12 +332,14 @@ static void uiUpdate(MyGUI::Gui* self,float seconds) {
     }
     if(active) for(unsigned i=0;i<available;++i) {
         OkvrFrameInput& input=batch[i].input;
-        if(now-batch[i].submitted>200) {releaseButtons();requestGameplayCancel(true);shortcutRouter.reset();closeVrContext();continue;}
+        if(now-batch[i].submitted>200) {releaseButtons();requestGameplayCancel(true);shortcutRouter.reset();continue;}
         lastFreshInput=batch[i].submitted;
         if(!updateUi(input,next,character)) submitGameplay(input,next);
     }
     if(held && now-lastFreshInput>200) releaseButtons();
-    if(now-lastFreshInput>200) {requestGameplayCancel(true);shortcutRouter.reset();closeVrContext();}
+    if(now-lastFreshInput>200) {requestGameplayCancel(true);shortcutRouter.reset();}
+    // A loading hitch must not snatch an order list from the player's hands.
+    if(now-lastFreshInput>3000)closeVrContext();
     // Refresh read-only visibility even when there are no input packets.
     if(gui) {
         MyGUI::InputManager* manager=MyGUI::InputManager::getInstancePtr();
@@ -295,8 +354,22 @@ static void uiUpdate(MyGUI::Gui* self,float seconds) {
     }
     InventoryGUI* pack=gui && character && !next.loading && next.uiInventory?gui->getInventoryWindow(character->getHandle()):0;
     snapshotPack(next.uiCaptured || next.uiContext?0:pack,character,nextPack);
+    InventoryGUI* partner=next.uiCaptured || next.uiContext?0:tradePartner(pack);
+    if(!partner)memset(&nextTrade,0,offsetof(OkvrTradeState,stock)+offsetof(OkvrPackState,items));
+    else if(now>=tradeAfter || nextTrade.offerRevision!=packStatus.revision) {
+        tradeAfter=now+120;
+        snapshotTrade(pack,partner,packStatus,nextTrade);
+        nextTrade.resultSerial=tradeSerial;nextTrade.result=tradeResult;nextTrade.resultMode=tradeMode;
+    }
     InventoryGUI* child=pack && pack->isVisible()?pack->childInventory:0;
-    updateUiSurfaces(character!=0,next.loading!=0,lastPointerTarget,pack?pack->getWidget():0,child?child->getWidget():0);
+    void* replaced[2]={0,0};unsigned replacedCount=0;
+    if(!character || next.loading || !snapshotSlate(nextSlate,replaced,replacedCount)) {
+        memset(&nextSlate,0,sizeof(nextSlate));replacedCount=0;
+    }
+    updateUiSurfaces(character!=0,next.loading!=0,lastPointerTarget,pack?pack->getWidget():0,child?child->getWidget():0,
+        partner && nextTrade.stock.sectionCount && !nextTrade.stock.overflow?partner->getWidget():0,replaced,replacedCount);
+    const bool refreshRoster=now>=rosterAfter;
+    if(refreshRoster){rosterAfter=now+250;snapshotRoster(next.loading?0:character,nextRoster);}
     AcquireSRWLockExclusive(&queueLock);
     const bool changed=next.uiInventory!=status.uiInventory || next.uiStats!=status.uiStats || next.uiContext!=status.uiContext || next.uiDialogue!=status.uiDialogue;
     nextPack.revision=packStatus.revision;
@@ -304,6 +377,21 @@ static void uiUpdate(MyGUI::Gui* self,float seconds) {
     if(bytes!=packBytes(packStatus) || memcmp(&packStatus,&nextPack,bytes)) {
         ++nextPack.revision;
         memcpy(&packStatus,&nextPack,bytes);
+        tradeAfter=0;
+    }
+    nextTrade.stock.revision=tradeStatus.stock.revision;
+    const size_t tradeSize=tradeBytes(nextTrade);
+    if(tradeSize!=tradeBytes(tradeStatus) || memcmp(&tradeStatus,&nextTrade,tradeSize)) {
+        ++nextTrade.stock.revision;
+        memcpy(&tradeStatus,&nextTrade,tradeSize);
+    }
+    nextSlate.revision=slateStatus.revision;
+    if(memcmp(&slateStatus,&nextSlate,slateBytes(nextSlate))) {
+        ++nextSlate.revision;slateStatus=nextSlate;
+    }
+    if(refreshRoster) {
+        nextRoster.revision=rosterStatus.revision;
+        if(memcmp(&rosterStatus,&nextRoster,sizeof(nextRoster))){++nextRoster.revision;rosterStatus=nextRoster;}
     }
     status=next;ReleaseSRWLockExclusive(&queueLock);
     if(changed && note) {char text[160];sprintf_s(text,"Native UI: inventory=%u stats=%u context=%u dialogue=%u",next.uiInventory,next.uiStats,next.uiContext,next.uiDialogue);note(text);}
@@ -325,7 +413,7 @@ static void editorUpdate(CharacterEditWindow* self) {
     self->confirmButton(0);
 }
 bool initializeUi(void (*logger)(const char*)) {
-    note=logger;
+    note=logger;initializeSlate(logger);
     const DWORD testStartSize=GetEnvironmentVariableA("OKVR_TEST_START",testStart,sizeof(testStart));
     if(testStartSize>=sizeof(testStart))testStart[0]=0;
     const DWORD testSaveSize=GetEnvironmentVariableA("OKVR_TEST_SAVE",testSave,sizeof(testSave));
@@ -361,6 +449,10 @@ void readUiStatus(OkvrGameState& output) {
     output.uiDialogue=status.uiDialogue;output.uiModal=status.uiModal;output.uiInventory=status.uiInventory;output.uiStats=status.uiStats;output.uiCharacterEditor=status.uiCharacterEditor;output.uiContext=status.uiContext;
     if(output.pack && output.pack->revision!=packStatus.revision)
         memcpy(output.pack,&packStatus,packBytes(packStatus));
+    if(output.trade && output.trade->stock.revision!=tradeStatus.stock.revision)
+        memcpy(output.trade,&tradeStatus,tradeBytes(tradeStatus));
+    if(output.slate && output.slate->revision!=slateStatus.revision)*output.slate=slateStatus;
+    if(output.roster && output.roster->revision!=rosterStatus.revision)*output.roster=rosterStatus;
     ReleaseSRWLockShared(&queueLock);
 }
 void requestWorldContext(const OkvrObjectKey& target,uint32_t width,uint32_t height) {

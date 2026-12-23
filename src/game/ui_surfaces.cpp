@@ -12,6 +12,10 @@
 #include <mygui/MyGUI_LayerManager.h>
 #include <mygui/MyGUI_LayerNode.h>
 #include <mygui/MyGUI_RenderManager.h>
+#include <mygui/MyGUI_IRenderTarget.h>
+#include <mygui/MyGUI_EditBox.h>
+#include <ogre/OgreVector3.h>
+#include <kenshi/Dialogue.h>
 #include <core/Functions.h>
 #include "ui_surfaces.hpp"
 namespace okvr_game {
@@ -33,6 +37,8 @@ MyGUI::Widget* (*pickOriginal)(MyGUI::LayerManager*,int,int)=0;
 void (*unlinkOriginal)(MyGUI::LayerManager*,MyGUI::Widget*)=0;
 __declspec(thread) uint64_t drawing=0;
 __declspec(thread) MyGUI::Widget* selected=0;
+std::map<MyGUI::Widget*,Ogre::Vector3> speech;
+volatile LONG viewWidth=0,viewHeight=0;
 bool suspended=false;
 bool reattaching=false;
 struct ReattachGuard {
@@ -66,8 +72,40 @@ MyGUI::Widget* pick(MyGUI::LayerManager* self,int x,int y) {
 void unlink(MyGUI::LayerManager* self,MyGUI::Widget* widget) {
     std::map<MyGUI::Widget*,Record>::iterator found=records.find(widget);
     if(found!=records.end() && !reattaching){AcquireSRWLockExclusive(&nodeLock);nodes.erase(found->second.node);ReleaseSRWLockExclusive(&nodeLock);records.erase(found);}
+    if(!reattaching)speech.erase(widget);
     if(selected==widget)selected=0;
     unlinkOriginal(self,widget);
+}
+// The game projects speech through its one flat camera. Keep the place in the
+// world it was meant for and lay the text out where it is never clipped.
+void (*speechOriginal)(DialogueSpeechBubble*,const Ogre::Vector3&)=0;
+void speechPosition(DialogueSpeechBubble* self,const Ogre::Vector3& position) {
+    speechOriginal(self,position);
+    if(suspended || !self || !self->textBox)return;
+    MyGUI::Widget* root=self->textBox;
+    while(root->getParent())root=root->getParent();
+    speech[root]=position;
+    self->setPosition(viewWidth/2,viewHeight/2);
+}
+// Kenshi lays its windows out for a wide screen and picks font sizes from the
+// view. A headset eye is nearly square, which would stretch every window. Give
+// the GUI a wide view of its own; each window is captured and shown apart.
+void (*resizeOriginal)(MyGUI::RenderManager*,const MyGUI::IntSize&)=0;
+void resizeView(MyGUI::RenderManager* self,const MyGUI::IntSize& size) {
+    const int native=size.height,height=size.width*9/16;
+    if(size.width>=640 && size.height>height+height/8) {
+        MyGUI::IRenderTarget* target=dynamic_cast<MyGUI::IRenderTarget*>(self);
+        if(target && &size==&self->getViewSize()) {
+            const_cast<MyGUI::IntSize&>(size).height=height;
+            MyGUI::RenderTargetInfo& info=const_cast<MyGUI::RenderTargetInfo&>(target->getInfo());
+            info.pixScaleX=1.f/size.width;info.pixScaleY=1.f/height;info.aspectCoef=float(height)/size.width;
+        }
+        if(note) {
+            char text[160];sprintf_s(text,"Native GUI layout: %dx%d inside a %dx%d eye%s",size.width,size.height,size.width,native,size.height==height?"":" (unchanged; view not writable)");note(text);
+        }
+    }
+    InterlockedExchange(&viewWidth,size.width);InterlockedExchange(&viewHeight,size.height);
+    resizeOriginal(self,size);
 }
 bool endsWith(const std::string& text,const char* suffix) {
     const size_t size=strlen(suffix);return text.size()>=size && text.compare(text.size()-size,size,suffix)==0;
@@ -98,14 +136,18 @@ bool initializeUiSurfaces(void (*callback)(uint64_t),void (*logger)(const char*)
     Entry entries[]={
         {"?renderToTarget@LayerNode@MyGUI@@UEAAXPEAVIRenderTarget@2@_N@Z",reinterpret_cast<void*>(render),reinterpret_cast<void**>(&renderOriginal)},
         {"?getWidgetFromPoint@LayerManager@MyGUI@@QEAAPEAVWidget@2@HH@Z",reinterpret_cast<void*>(pick),reinterpret_cast<void**>(&pickOriginal)},
-        {"?_unlinkWidget@LayerManager@MyGUI@@EEAAXPEAVWidget@2@@Z",reinterpret_cast<void*>(unlink),reinterpret_cast<void**>(&unlinkOriginal)}
+        {"?_unlinkWidget@LayerManager@MyGUI@@EEAAXPEAVWidget@2@@Z",reinterpret_cast<void*>(unlink),reinterpret_cast<void**>(&unlinkOriginal)},
+        {"?onResizeView@RenderManager@MyGUI@@MEAAXAEBU?$TSize@H@types@2@@Z",reinterpret_cast<void*>(resizeView),reinterpret_cast<void**>(&resizeOriginal)}
     };
-    for(unsigned i=0;i<3;++i) {
+    for(unsigned i=0;i<4;++i) {
         if(*entries[i].original)continue;
         FARPROC address=GetProcAddress(module,entries[i].name);
         if(!address){if(note)note(entries[i].name);return false;}
         if(KenshiLib::AddHook(reinterpret_cast<void*>(address),entries[i].hook,entries[i].original)!=KenshiLib::SUCCESS)return false;
     }
+    void (DialogueSpeechBubble::*place)(const Ogre::Vector3&)=&DialogueSpeechBubble::setPosition;
+    if(!speechOriginal && KenshiLib::AddHook(KenshiLib::GetRealAddress(place),speechPosition,&speechOriginal)!=KenshiLib::SUCCESS && note)
+        note("Speech stays in the flat layout; its placement hook is unavailable");
     return true;
 }
 void restoreUiSurfaces() {
@@ -117,10 +159,12 @@ void restoreUiSurfaces() {
             if(record.moved && layers->isExist(record.originalLayer))layers->attachToLayerNode(record.originalLayer,record.widget);
         }
     }
+    speech.clear();
     records.clear();AcquireSRWLockExclusive(&nodeLock);nodes.clear();ReleaseSRWLockExclusive(&nodeLock);selected=0;
     AcquireSRWLockExclusive(&snapshotLock);snapshotCount=0;ReleaseSRWLockExclusive(&snapshotLock);
 }
-void updateUiSurfaces(bool inGame,bool loading,uint64_t pointerTarget,void* inventoryRoot,void* bagRoot) {
+void updateUiSurfaces(bool inGame,bool loading,uint64_t pointerTarget,void* inventoryRoot,void* bagRoot,void* tradeRoot,
+                      void* const* replaced,unsigned replacedCount) {
     if(!inGame || loading) {if(!suspended)restoreUiSurfaces();suspended=true;return;}
     suspended=false;
     MyGUI::Gui* gui=MyGUI::Gui::getInstancePtr();MyGUI::LayerManager* layers=MyGUI::LayerManager::getInstancePtr();
@@ -178,7 +222,13 @@ void updateUiSurfaces(bool inGame,bool loading,uint64_t pointerTarget,void* inve
             if(note){char text[400];_snprintf_s(text,sizeof(text),_TRUNCATE,"UI surface %llu opened: %s type=%s layer=%s rect=%d,%d,%d,%d adornment=%u",record.info.id,record.name.c_str(),root->getTypeName().c_str(),layerName.c_str(),rect.left,rect.top,rect.width,rect.height,unsigned(adornment));note(text);}
         }
         record.widget=root;record.visible=true;record.info.kind=wrist?OKVR_SURFACE_HUD:dragImage?OKVR_SURFACE_DRAG:adornment?OKVR_SURFACE_ADORNMENT:
-            root==inventoryRoot?OKVR_SURFACE_PACK:root==bagRoot?OKVR_SURFACE_BAG:OKVR_SURFACE_WINDOW;
+            root==inventoryRoot?OKVR_SURFACE_PACK:root==bagRoot?OKVR_SURFACE_BAG:tradeRoot && root==tradeRoot?OKVR_SURFACE_TRADE:OKVR_SURFACE_WINDOW;
+        for(unsigned i=0;i<replacedCount;++i)if(root==replaced[i])record.info.kind=OKVR_SURFACE_REPLACED;
+        const std::map<MyGUI::Widget*,Ogre::Vector3>::const_iterator spoken=speech.find(root);
+        if(spoken!=speech.end()) {
+            record.info.kind=OKVR_SURFACE_SPEECH;
+            record.info.anchor[0]=spoken->second.x;record.info.anchor[1]=spoken->second.y;record.info.anchor[2]=spoken->second.z;
+        }
         record.info.ownerId=wristButton?UINT64_MAX:adornment?pointerTarget:0;
         if((wrist || middlePanel || layerName=="ToolTip" || layerName=="DragAndDrop") && !record.moved && layers->isExist("Window")) {
             record.originalLayer=layerName;ReattachGuard guard;layers->attachToLayerNode("Window",root);record.moved=true;
@@ -209,6 +259,7 @@ void updateUiSurfaces(bool inGame,bool loading,uint64_t pointerTarget,void* inve
     AcquireSRWLockExclusive(&snapshotLock);snapshotCount=count;memcpy(snapshot,next,count*sizeof(next[0]));ReleaseSRWLockExclusive(&snapshotLock);
 }
 void readUiSurfaces(OkvrGameState& output) {
+    output.uiWidth=unsigned(InterlockedCompareExchange(&viewWidth,0,0));output.uiHeight=unsigned(InterlockedCompareExchange(&viewHeight,0,0));
     AcquireSRWLockShared(&snapshotLock);output.uiSurfaceCount=snapshotCount;memcpy(output.uiSurfaces,snapshot,snapshotCount*sizeof(snapshot[0]));ReleaseSRWLockShared(&snapshotLock);
 }
 bool matchesUiSurface(uint64_t id,const void* root) {

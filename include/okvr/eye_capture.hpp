@@ -12,4 +12,7 @@ struct UiSurface;
 void captureEyeImages(ID3D11DeviceContext* context,ID3D11Texture2D* eyes,
                       uint64_t frame,uint64_t submitted,const OkvrFrameInput& input,const OkvrGameState& game,
                       const UiSurface* renderedSurfaces=nullptr,unsigned renderedSurfaceCount=0,bool gearDepth=false) noexcept;
+// Opt-in recorder: every submitted left eye, through a local pipe that a
+// development script owns.
+void streamEyeImages(ID3D11DeviceContext* context,ID3D11Texture2D* eyes,uint64_t frame) noexcept;
 }

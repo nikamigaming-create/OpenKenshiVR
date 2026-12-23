@@ -413,10 +413,10 @@ void StereoRenderer::reset() {
 const StereoRenderStats& StereoRenderer::stats() const {return impl_->stats;}
 bool StereoRenderer::uiReady() const {return impl_->ui->ready();}
 void StereoRenderer::compositeUi(ID3D11Texture2D* eyes,const Mat4 (&eyeVP)[2],const UiSurface& surface,const UiPointerResult& pointer) {impl_->ui->composite(eyes,eyeVP,surface,pointer);}
-void StereoRenderer::compositeUi(ID3D11Texture2D* eyes,const Mat4 (&eyeVP)[2],const std::vector<UiDraw>& panels) {
+void StereoRenderer::compositeUi(ID3D11Texture2D* eyes,const Mat4 (&eyeVP)[2],const std::vector<UiDraw>& panels,const UiArms* arms) {
     auto scene=impl_->gearDepth(eyes);
     impl_->stats.gearDepth=scene!=nullptr;
-    impl_->ui->composite(eyes,eyeVP,panels,scene);
+    impl_->ui->composite(eyes,eyeVP,panels,scene,arms);
 }
 void StereoRenderer::uiDrawScope(uint64_t surfaceId){impl_->ui->select(surfaceId);}
 bool StereoRenderer::uiSurfaceReady(uint64_t surfaceId)const{return impl_->ui->ready(surfaceId);}

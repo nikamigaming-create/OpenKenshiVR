@@ -13,6 +13,9 @@ and elbow. The two sides have different controls.
 | Reverse of either cuff | Turn the arm over for Home, Pack, Book and Pause or Play |
 | At either shoulder | Start a fresh grip on that side and pull the backpack forward |
 | At your chest | Grip and pull out the field journal with either hand |
+| With a weapon drawn | The weapon hand does not reach for gear, so a backswing cannot open the pack or the book. The free hand still can |
+| Talking to a trader | The trade case opens between you: your pack on the left, their goods on the right, with a price card |
+| Conversations and orders | A slate shows the lines. Touch or point at one to choose it |
 | On a loose panel, book or bag | Grip to move and turn it, tilt the same stick vertically to resize, release to pin |
 | While gripping | Tap A on the right or X on the left to carry the object as you move and turn. Tap again to pin |
 | Home or the journal's Recall windows | Bring the workspace back into reach, restoring default size and clearing carry |
@@ -86,7 +89,7 @@ while your head remains free. Title and loading screens retain their
 full-size panel. Either pointer can operate other native windows. Trigger
 presses a widget and primary performs its contextual action.
 
-Y opens stats. Dialogue keeps its shortcuts. Outside dialogue the right
+Y opens the journal at your skills and X opens the pack. Dialogue keeps its shortcuts. Outside dialogue the right
 stick click toggles pause. B draws or sheathes an owned equipped weapon
 when gameplay owns input. Idle equipment and windows allow locomotion.
 A pointer on a control or an active manipulation reserves the interaction.
@@ -94,9 +97,20 @@ Draw intent survives stale UI packets. Combat and movement still use their
 freshness checks. Sheathing, removing equipment, changing characters,
 losing tracking or losing focus clears draw intent.
 
+### Trading
+
+Trading uses the same lift, preview and release as packing. The price card
+names the item in hand or under your finger, its price and both purses. The
+sale goes through Kenshi's own trade, so an item you cannot afford stays with
+the trader. Unreadable layouts leave the original window in place.
+
 ## Implementation
 
-Bridge ABI 11 publishes the selected character, vitals, native surfaces
+The cuff, journal, pack, trade case and slate are modelled in Blender by
+`tools/gear_blender.py` and packed by `tools/build_gear.py` into
+`OpenKenshiVR/gear/*.okg`. A missing model falls back to a built-in shape.
+
+Bridge ABI 12 publishes the selected character, vitals, native surfaces
 and a revisioned inventory snapshot. The host owns the snapshot storage.
 Record keys, quantities, section sizes, exact cells, compatible slots and
 eligible stack targets come from the game thread. Equipping a backpack
@@ -150,6 +164,14 @@ read back the final eyes.
 | Hand contact | Lift at the material, withdraw and release while pointing at a clear space, then repeat with the hand on the destination | A distance ray takes over a contact lift or drops through the canvas |
 | Equipment | Check the loops, both sides of each cuff and the loose item in the palm while turning | Separate mount, accidental activation, missing depth |
 | Ergonomics | Physical headset, both controllers, near and far reach | Uncomfortable scale, unreadable text or misaligned ray |
+
+## Shown in the running game, simulated controllers
+
+Observed on 2026-12-23 with the vanilla human save: pulling the pack from the
+shoulder, buying from the Hub barman until the purse was empty, a refused
+purchase, cuff dials beside a drawn club, and club hits and parries through
+Kenshi's damage rules. Looting containers, "put away" on the slate and gear
+lighting at night were not checked. Nothing here has been worn in a headset.
 
 ## Verification boundary
 

@@ -39,13 +39,26 @@ public:
     }
 };
 inline bool packReleaseAllowed(const OkvrFrameInput& input,const UiShortcutContext& native) {
-    if(input.gearHand>1 || !input.uiTargetId || !input.packMove.revision)return false;
+    const bool trade=input.tradeMode==OKVR_TRADE_TAKE || input.tradeMode==OKVR_TRADE_GIVE;
+    if(input.gearHand>1 || !input.uiTargetId || trade==(input.packMove.revision!=0) || trade!=(input.tradeMove.revision!=0))return false;
     const OkvrHandInput& h=input.hands[input.gearHand];
     return input.active && input.focused && input.uiInteractionActive && input.uiSurfaceVisible &&
         native.available && native.world && !native.loading && !native.dialogue && !native.editor && !native.modal &&
         !input.wristAction && !input.uiEventCount && h.tracked && h.aimTracked &&
         uiShortcutPoseValid(h.grip) && uiShortcutPoseValid(h.aim) && !h.select && !h.primary &&
         h.trigger>=0 && h.trigger<=.6f;
+}
+// A trigger press on the slate or journal. The pointing hand must still be
+// tracked, and only the slate may act while a conversation is running.
+inline bool handheldRequestAllowed(const OkvrFrameInput& input,const UiShortcutContext& native,uint64_t object) {
+    if(!input.active || !input.focused || !input.uiInteractionActive || input.uiTargetId!=object || input.uiEventCount ||
+        input.wristAction || input.packMove.revision || input.tradeMove.revision || !native.available || !native.world || native.loading ||
+        native.editor || native.modal || (native.dialogue && object!=OKVR_SLATE_ID))return false;
+    for(unsigned i=0;i<2;++i) {
+        const OkvrHandInput& h=input.hands[i];
+        if(h.aimTracked && uiShortcutPoseValid(h.aim) && (h.select || (h.trigger>.6f && h.trigger<=1)))return true;
+    }
+    return false;
 }
 // A delayed command cannot toggle the next selection or undo a newer change.
 inline bool wristCommandAllowed(const OkvrFrameInput& input,const UiShortcutContext& native,
@@ -82,8 +95,13 @@ class UiShortcutRouter {
         hipReady_=false;
         const float* q=input.head.orientation;
         const float rx=1-2*(q[1]*q[1]+q[2]*q[2]),rz=2*(q[0]*q[2]-q[1]*q[3]);
-        const float x=left.grip.position[0]-input.head.position[0],z=left.grip.position[2]-input.head.position[2];
-        const float drop=input.head.position[1]-left.grip.position[1],side=x*rx+z*rz,front=x*rz-z*rx;
+        // Palm of the left hand, as palmPoint(0) in okvr/math.hpp.
+        const float* o=left.grip.orientation;const float px=.030f,pz=-.080f;
+        const float palmX=px*(1-2*(o[1]*o[1]+o[2]*o[2]))+pz*2*(o[0]*o[2]+o[1]*o[3]);
+        const float palmY=px*2*(o[0]*o[1]+o[2]*o[3])+pz*2*(o[1]*o[2]-o[0]*o[3]);
+        const float palmZ=px*2*(o[0]*o[2]-o[1]*o[3])+pz*(1-2*(o[0]*o[0]+o[1]*o[1]));
+        const float x=left.grip.position[0]+palmX-input.head.position[0],z=left.grip.position[2]+palmZ-input.head.position[2];
+        const float drop=input.head.position[1]-left.grip.position[1]-palmY,side=x*rx+z*rz,front=x*rz-z*rx;
         return rx*rx+rz*rz>.85f && drop>.54f && drop<.94f && side<-.12f && side>-.48f
             && front>-.19f && front<.23f && left.trigger<.25f && !left.select;
     }
@@ -91,7 +109,10 @@ public:
     UiShortcutRouter():hipReady_(false),context_(0) {}
     void reset(){hipReady_=false;context_=0;hands_[0].reset();hands_[1].reset();}
     UiShortcutActions update(const OkvrFrameInput& input,const UiShortcutContext& native) {
-        const bool enabled=input.active && input.focused && !input.uiInteractionActive && native.available
+        // Resting a pointer on a page is not using it, so the menu buttons can
+        // still put that page away. Native windows keep their context click.
+        const bool resting=input.uiResting && !native.dialogue && !input.packHeldMask && !input.uiEventCount;
+        const bool enabled=input.active && input.focused && (!input.uiInteractionActive || resting) && native.available
             && !native.loading && !native.modal && !native.editor;
         const unsigned context=enabled?(native.dialogue?2:(native.world?1:0)):0;
         if(context!=context_){reset();context_=context;}

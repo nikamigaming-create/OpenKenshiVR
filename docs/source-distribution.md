@@ -55,5 +55,6 @@ license notices. External game/runtime/SDK/compiler binaries remain excluded.
 The workflow requires a clean-build receipt and preserves experimental status;
 it neither publishes nor establishes physical-headset or broad gameplay acceptance.
 
-The current repository is local. A public repository URL and hosted CI status
-will be added after publication. No hosted build or headset-pass badge is claimed.
+The public repository is https://github.com/nikamigaming-create/OpenKenshiVR.
+Its hosted workflow audits source and builds the modern host only. No
+headset-pass badge is claimed.

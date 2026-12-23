@@ -256,6 +256,34 @@ int main() {
             expect(std::abs(angle-a)<.0001f,"Axial roll jumped at a quaternion sign change or palm-up turn");
         }
     }
+    {
+        // Every corner of a skewed projection must fall inside the plain view.
+        const float left=1.4f,right=1.1f,up=.9f,down=1.3f;
+        const float skewed[16]={2/(left+right),0,(right-left)/(left+right),0, 0,2/(up+down),(up-down)/(up+down),0, 0,0,-1,-.1f, 0,0,-1,0};
+        float fovy=0,aspect=0;
+        expect(okvr_game::shadowView(skewed,fovy,aspect),"A headset projection was refused");
+        const float y=std::tan(fovy*.5f),x=y*aspect;
+        expect(std::abs(x-left)<1e-4f && std::abs(y-down)<1e-4f,"The shadow view does not just contain both sides");
+        const float empty[16]={};
+        expect(!okvr_game::shadowView(empty,fovy,aspect),"An empty projection was accepted");
+    }
+    {
+        // Within reach nothing moves; past it the hand still arrives.
+        const Vector3 at(0,1.4f,0),bent(0,1.15f,.05f),hand(0,1.1f,-.2f);
+        const float length=(bent-at).length()+(hand-bent).length();
+        Vector3 before=at;
+        for(int i=0;i<=200;++i) {
+            const float far=length*(.5f+i*.006f);
+            const Vector3 goal=at+Vector3(.3f,-.4f,-1).normalisedCopy()*far;
+            const Vector3 moved=okvr_game::reachingShoulder(at,bent,hand,goal),shift=moved-at;
+            if(far<length*.98f)close(moved,at,"An arm within reach moved its shoulder");
+            expect((moved-before).length()<length*.0061f,"A reaching shoulder jumped");
+            before=moved;
+            Vector3 elbowAt,wristAt;
+            expect(okvr_game::solveArm(moved,bent+shift,hand+shift,goal,1,elbowAt,wristAt),"A long reach failed to solve");
+            expect((wristAt-goal).length()<length*.0005f,"A hand within a leaning reach missed its controller");
+        }
+    }
     std::vector<Vector3> skin;
     const Vector3 armCenter(.01f,.015f,0),narrow(.5f,.8660254f,0),wide(-narrow.y,narrow.x,0);
     for(int i=0;i<128;++i)

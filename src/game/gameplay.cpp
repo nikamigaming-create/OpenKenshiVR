@@ -34,7 +34,7 @@ namespace {
 void (*pulse)(uint32_t,float,float)=0;void (*note)(const char*)=0;
 hand owner,item;
 bool moving=false,wasActive=false,previousValid=false;
-bool lastTurnHeadingValid=false;
+bool lastTurnHeadingValid=false,bodyTurning=false;
 Ogre::Quaternion lastTurnHeading=Ogre::Quaternion::IDENTITY;
 GameplayButtonGate triggerButton,interactButton,weaponButton;
 Ogre::Vector3 previousStart,previousEnd;
@@ -468,7 +468,9 @@ void updateGameplay(const OkvrFrameInput& input,const OkvrGameState& state,Chara
     const bool weaponEdge=weaponButton.update(rightTracked,rightInput.secondary!=0);
     wasActive=true;previousFrame=input.frameId;
     GunClass* nativeGun=self->rangedCombat?self->rangedCombat->getGun():0;
-    const bool mountedTurret=(nativeGun && nativeGun->isTurret()) || self->isUsingTurret.isValid();
+    // An unused turret handle still reports valid. Only a building that
+    // exists may take the character's feet and hands away.
+    const bool mountedTurret=(nativeGun && nativeGun->isTurret()) || self->isUsingTurret.getBuilding()!=0;
     if(weaponEdge && !mountedTurret) {
         previousValid=false;stopRanged();
         if(self->getCurrentWeapon()) {
@@ -492,6 +494,54 @@ void updateGameplay(const OkvrFrameInput& input,const OkvrGameState& state,Chara
         }
     }
     const float units=input.unitsPerMeter;const auto origin=vec(input.worldTrackingOrigin.position);const auto rotation=quat(input.worldTrackingOrigin.orientation);
+    static const bool testRun=GetEnvironmentVariableA("OKVR_TEST_SAVE",0,0)!=0;
+    static ULONGLONG peopleAfter=0;
+    if(testRun && ou) {
+        // Disposable runs only: a recording script may change the speed of time.
+        static ULONGLONG speedAfter=0;static float wanted=0;
+        if(GetTickCount64()>=speedAfter) {
+            speedAfter=GetTickCount64()+200;
+            char path[1024];const DWORD n=GetEnvironmentVariableA("OKVR_CAPTURE_DIR",path,900);
+            float value=0;FILE* file=0;
+            if(n && n<900 && strcat_s(path,"\\game-speed.txt")==0 && fopen_s(&file,path,"r")==0 && file){if(fscanf_s(file,"%f",&value)!=1)value=0;fclose(file);}
+            if(!(value>=.05f && value<=20.f))value=0;
+            if(!value && wanted)ou->setFrameSpeedMultiplier(1.f);
+            wanted=value;
+        }
+        if(wanted && !ou->isPaused() && ou->getFrameSpeedMultiplier()!=wanted)ou->setFrameSpeedMultiplier(wanted);
+    }
+    if(testRun && note && ou && GetTickCount64()>=peopleAfter) {
+        // Disposable runs only: tell the simulator script where to point.
+        peopleAfter=GetTickCount64()+2000;
+        lektor<RootObject*> people;
+        ou->getCharactersWithinSphere(people,self->getPosition(),60.f*units,0,0,24,24,self);
+        if(CharMovement* m=self->getMovement()) {
+            char state[200];_snprintf_s(state,sizeof(state),_TRUNCATE,"VR test walk: stick=%.2f,%.2f desired=%.3g max=%.3g mode=%d turret=%u idle=%u occupied=%d carried=%u hour=%.2f",
+                input.hands[0].stickX,input.hands[0].stickY,m->desiredSpeed,m->maxSpeed,int(m->movementMode),unsigned(mountedTurret)+(nativeGun && nativeGun->isTurret()?2u:0u)+(self->isUsingTurret.isValid()?4u:0u),unsigned(m->isIdle()),int(self->inSomething),unsigned(self->isBeingCarried()),ou->getTimeStamp_inGameHours().getTotalHours());
+            note(state);
+        }
+        std::string line="VR test people:";
+        for(unsigned i=0;i<people.size() && i<24;++i)if(people[i]) {
+            const Ogre::Vector3 at=rotation.Inverse()*(people[i]->getPosition()-origin)/units;
+            char one[120];_snprintf_s(one,sizeof(one),_TRUNCATE," [%.2f %.2f %.2f %s%s]",at.x,at.y,at.z,people[i]->getName().c_str(),people[i]->getHandle().getCharacter() && people[i]->getHandle().getCharacter()->hasDialogue()?"*":"");line+=one;
+        }
+        note(line.c_str());
+        // A request file places the character two metres before somebody.
+        char wanted[64]={};
+        if(FILE* file=fopen("okvr-test-meet.txt","rb")) {
+            fread(wanted,1,sizeof(wanted)-1,file);fclose(file);remove("okvr-test-meet.txt");
+            for(unsigned i=0;i<people.size();++i)if(people[i] && people[i]->getName().find(wanted)!=std::string::npos) {
+                Ogre::Vector3 away=self->getPosition()-people[i]->getPosition();away.y=0;if(away.normalise()<.01f)away=Ogre::Vector3::UNIT_X;
+                Character* other=people[i]->getHandle().getCharacter();
+                if(other && other->isIndoors().getBuilding()) {
+                    // Rooms are entered on the same storey, not from above.
+                    self->notifyIndoors(other->isIndoors());
+                    self->movement->_setPositionAndTeleport(other->getPosition()+away*(1.6f*units),other->movement->getCurrentFloor());
+                } else self->teleport(people[i]->getPosition()+away*(2.f*units));
+                note("VR test meeting arranged");break;
+            }
+        }
+    }
     if(interactEdge && ou && ou->player) {
         const Ogre::Vector3 start=origin+rotation*(vec(rightInput.aim.position)*units);
         const Ogre::Vector3 motion=rotation*quat(rightInput.aim.orientation)*Ogre::Vector3(0,0,-30.f*units);
@@ -537,8 +587,15 @@ void updateGameplay(const OkvrFrameInput& input,const OkvrGameState& state,Chara
         } else stopMovement();
     } else {
         stopMovement();
+        // Snap turns move the whole space. Turning on real feet only moves the
+        // head, so compare the body with where the player looks and let it
+        // follow once the neck would be strained, as a person standing would.
         const bool headingChanged=lastTurnHeadingValid && std::abs(rotation.Dot(lastTurnHeading))<.999f;
-        if(headingChanged) {
+        Ogre::Vector3 gaze=rotation*quat(input.head.orientation)*Ogre::Vector3::NEGATIVE_UNIT_Z;gaze.y=0;
+        Ogre::Vector3 chest=self->getOrientation()*Ogre::Vector3::UNIT_Z;chest.y=0;
+        const bool level=gaze.normalise()>.35f && chest.normalise()>.5f;
+        bodyTurning=level && gameplayBodyTurn(gaze.dotProduct(chest),bodyTurning);
+        if(headingChanged || bodyTurning) {
             if(CharMovement* movement=self->getMovement()) {
                 const bool allowed=gameplayIdleFaceAllowed(
                     movement->isIdle(),
@@ -548,7 +605,7 @@ void updateGameplay(const OkvrFrameInput& input,const OkvrGameState& state,Chara
                     self->inSomething!=IN_NOTHING,
                     self->isBeingCarried());
                 if(allowed) {
-                    Ogre::Vector3 forward=rotation*Ogre::Vector3::NEGATIVE_UNIT_Z;forward.y=0;
+                    Ogre::Vector3 forward=level?gaze:rotation*Ogre::Vector3::NEGATIVE_UNIT_Z;forward.y=0;
                     if(forward.normalise()>.001f) movement->faceDirection(forward);
                 }
             }

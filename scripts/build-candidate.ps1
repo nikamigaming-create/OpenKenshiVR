@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 [CmdletBinding()]
-param([string]$WindowsSdk='C:\Program Files (x86)\Microsoft SDKs\Windows\v7.1A', [string]$Python='python')
+param([string]$WindowsSdk='C:\Program Files (x86)\Microsoft SDKs\Windows\v7.1A', [string]$Python='python', [string]$Blender)
 $ErrorActionPreference='Stop'
 $project=Split-Path $PSScriptRoot -Parent
 $status=& git -C $project status --porcelain --untracked-files=all
@@ -20,6 +20,10 @@ if($LASTEXITCODE -ne 0){throw 'Candidate host build failed.'}
 & ctest --test-dir (Join-Path $project 'build') -C Release --output-on-failure
 if($LASTEXITCODE -ne 0){throw 'Candidate host tests failed.'}
 & (Join-Path $PSScriptRoot 'build-game-adapter.ps1') -WindowsSdk $WindowsSdk
+$gearArguments=@((Join-Path $project 'tools\build_gear.py'),'--size','2048')
+if($Blender){$gearArguments+=@('--blender',$Blender)}
+& $Python @gearArguments
+if($LASTEXITCODE -ne 0){throw 'Candidate gear models failed to build.'}
 & $Python (Join-Path $project 'tools\package_candidate.py') --check-build-inputs
 if($LASTEXITCODE -ne 0){throw 'Candidate dependency sources changed during the build.'}
 $status=& git -C $project status --porcelain --untracked-files=all
@@ -30,6 +34,11 @@ foreach($name in @('OpenKenshiVR.dll','OpenKenshiVR_Game.dll')) {
     $path=Join-Path $project "build\Release\$name"
     $modules+=@{file=$name;sha256=(Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()}
 }
-@{schema=1;gitCommit=$revision;abi=11;utc=[DateTime]::UtcNow.ToString('o');modules=$modules;commands=@('scripts/build-candidate.ps1: checked dependency source overrides, modern build and CTest','scripts/build-game-adapter.ps1');acceptance='experimental; native and physical headset acceptance are separate'} |
+$gear=@()
+foreach($name in @('book.okg','case.okg','cuff.okg','pack.okg','slate.okg')) {
+    $path=Join-Path $project "build\Release\gear\$name"
+    $gear+=@{file=$name;sha256=(Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()}
+}
+@{schema=1;gitCommit=$revision;abi=12;utc=[DateTime]::UtcNow.ToString('o');modules=$modules;gear=$gear;commands=@('scripts/build-candidate.ps1: checked dependency source overrides, modern build and CTest','scripts/build-game-adapter.ps1','tools/build_gear.py --size 2048');acceptance='experimental; native and physical headset acceptance are separate'} |
     ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $receipt -Encoding UTF8
 Write-Output "Built candidate pair for $revision. Receipt: $receipt. No game staged or launched."

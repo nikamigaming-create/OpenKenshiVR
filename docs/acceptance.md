@@ -23,6 +23,12 @@ on the human-male Iron Club fixture; broader closure remains unaccepted. Quiet t
 establish sustained 90 Hz. Full native game and physical headset
 acceptance remain outstanding.
 
+A simulator session on 2026-12-23 used the vanilla human save and scripted
+controllers. It showed pack, trade, cuff and Iron Club melee working in the
+running game, and warped-shadow box edges gone with cascades. The rows below
+keep their earlier status until each one's own evidence is recorded. No
+physical headset has been used.
+
 | Feature | Required in-game evidence | Status |
 | --- | --- | --- |
 | Launch and compatibility | Hash-checked executable, loaded adapter, reversible VR mode | Partial: paired staging, active-game guard and disposable-save launch observed; complete recovery/VR exit pending |

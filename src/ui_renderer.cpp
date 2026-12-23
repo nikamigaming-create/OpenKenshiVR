@@ -53,7 +53,7 @@ struct SavedState {
         auto s=sampler.Get();context->PSSetShaderResources(0,32,resourcePointers.data());context->PSSetSamplers(0,1,&s);context->IASetInputLayout(layout.Get());context->IASetPrimitiveTopology(topology);
     }
 };
-struct Constants {Mat4 vp[2],panel;float cursor[4];float dimensions[4];float crop[4];float preview[4];float mode[4];float taper[4],slope[4];};
+struct Constants {Mat4 vp[2],panel;float cursor[4];float dimensions[4];float crop[4];float preview[4];float mode[4];float taper[4],slope[4];float eye[2][4];Mat4 back[2];float arm[9][4];float reach[4];};
 }
 struct UiRenderer::Impl {
     ComPtr<ID3D11Device> device;ComPtr<ID3D11DeviceContext> context;
@@ -64,6 +64,26 @@ struct UiRenderer::Impl {
     std::unordered_map<Shape,std::shared_ptr<const Mesh>> layout;
     struct Finish {ComPtr<ID3D11ShaderResourceView> view;uint64_t lastUsed{};};
     std::unordered_map<std::string,Finish> finishes;
+    struct Baked {ComPtr<ID3D11ShaderResourceView> colour,surface;};
+    std::unordered_map<const GearFinish*,Baked> baked;
+    const Baked* gearTextures(Shape shape) {
+        const auto* finish=gearFinish(shape);
+        if(!finish)return nullptr;
+        auto& slot=baked[finish];
+        auto make=[&](const std::vector<std::vector<uint8_t>>& chain,ComPtr<ID3D11ShaderResourceView>& view) {
+            std::vector<D3D11_SUBRESOURCE_DATA> data;
+            unsigned size=finish->size;
+            for(const auto& level:chain){data.push_back({level.data(),std::max(1u,size/4)*16,0});size/=2;}
+            D3D11_TEXTURE2D_DESC d{};
+            d.Width=d.Height=finish->size;d.MipLevels=UINT(data.size());d.ArraySize=d.SampleDesc.Count=1;
+            d.Format=DXGI_FORMAT_BC3_UNORM;d.Usage=D3D11_USAGE_IMMUTABLE;d.BindFlags=D3D11_BIND_SHADER_RESOURCE;
+            ComPtr<ID3D11Texture2D> texture;
+            check(device->CreateTexture2D(&d,data.data(),&texture),"Gear finish");
+            check(device->CreateShaderResourceView(texture.Get(),nullptr,&view),"Gear finish view");
+        };
+        if(!slot.surface){make(finish->colour,slot.colour);make(finish->surface,slot.surface);}
+        return &slot;
+    }
     ComPtr<ID3D11InputLayout> gearLayout;
     ComPtr<ID3D11VertexShader> gearVS;
     uint64_t frame=1,selected=0;
@@ -76,7 +96,7 @@ struct UiRenderer::Impl {
     explicit Impl(ID3D11Device* d):device(d) {
         d->GetImmediateContext(&context);
         const char* shader=R"(
-cbuffer Panel:register(b0){row_major float4x4 eyeVP[2];row_major float4x4 panel;float4 cursor;float4 dimensions;float4 crop;float4 preview;float4 mode;float4 taper;float4 slope;};
+cbuffer Panel:register(b0){row_major float4x4 eyeVP[2];row_major float4x4 panel;float4 cursor;float4 dimensions;float4 crop;float4 preview;float4 mode;float4 taper;float4 slope;float4 eye[2];row_major float4x4 back[2];float4 arm[9];float4 reach;};
 struct V{float4 position:SV_POSITION;float2 uv:TEXCOORD;float4 material:COLOR;float2 itemUV:TEXCOORD2;};
 struct G{float4 position:SV_POSITION;float2 uv:TEXCOORD;float4 material:COLOR;float3 local:TEXCOORD1;float2 itemUV:TEXCOORD2;uint layer:SV_RenderTargetArrayIndex;};
 V gearVertex(float3 pos:POSITION,float2 uv:TEXCOORD,float4 col:COLOR,float2 itemUV:TEXCOORD2){
@@ -99,21 +119,68 @@ V vertex(uint id:SV_VertexID){
 }
 Texture2D image:register(t0);Texture2D finish:register(t1);SamplerState linearClamp:register(s0);
 Texture2DArray<float> scene:register(t2);
+Texture2D bakeColour:register(t3);Texture2D bakeSurface:register(t4);
+// Baked gear: warm key light, cool sky, ground bounce and a GGX highlight.
+float3 lit(float3 albedo,float rough,float metal,float3 n,float3 v) {
+ float3 l=normalize(float3(-.5,.8,.45)),h=normalize(l+v);
+ float nl=saturate(dot(n,l)),nv=saturate(dot(n,v))+.0001,nh=saturate(dot(n,h)),vh=saturate(dot(v,h));
+ float a=rough*rough,a2=a*a,d=nh*nh*(a2-1)+1;
+ float k=(rough+1)*(rough+1)*.125;
+ float3 f0=lerp(.04,albedo,metal),f=f0+(1-f0)*pow(1-vh,5);
+ float3 spec=f*(a2/(3.14159*d*d))/(4*(nl*(1-k)+k)*(nv*(1-k)+k));
+ float3 sky=lerp(float3(.30,.25,.20),float3(.50,.56,.66),n.y*.5+.5);
+ float3 r=reflect(-v,n);
+ float3 env=lerp(float3(.16,.13,.10),float3(.62,.66,.72),smoothstep(-.35,.75,r.y))*lerp(1,.45,rough);
+ float3 fr=f0+(max(1-rough,f0)-f0)*pow(1-nv,5);
+ return albedo*(1-metal)*(sky+nl*float3(1.05,.96,.82))+env*fr+min(spec,4)*nl*float3(1.05,.96,.82);
+}
+// Does this point of the world belong to the player's own arms?
+bool limb(float2 xy,float depth,uint layer) {
+ float2 ndc=float2(xy.x*reach.x*2-1,1-xy.y*reach.y*2);
+ float4 at=mul(back[layer],float4(ndc,depth,1));
+ float3 s=at.xyz/at.w;
+ bool found=false;
+ for(int i=0;i<3;++i)for(int j=0;j<2;++j) {
+   float3 a=arm[i*3+j].xyz,b=arm[i*3+j+1].xyz-a;
+   float t=saturate(dot(s-a,b)/max(dot(b,b),1e-6)),r=arm[i*3+j].w;
+   float3 d=s-a-b*t;
+   if(dot(d,d)<r*r)found=true;
+ }
+ return found;
+}
 float4 pixel(G p):SV_TARGET{
  // The stereo world and the gear share clip space. Let nearer fingers
  // and scenery occlude a physical object independently in each eye.
- if(mode.z>0)clip(scene.Load(int4(p.position.xy,p.layer,0))+.00008-p.position.z);
+ if(mode.z>0) {
+   float world=scene.Load(int4(p.position.xy,p.layer,0));
+   if(world+.00008<p.position.z && (reach.z==0 || limb(p.position.xy,world,p.layer)))discard;
+ }
+ if(eye[0].w>0)return 0; // visibility pass
  float3 n=normalize(cross(ddy(p.local),ddx(p.local)));
  if(p.material.a>0 && p.material.a<.01)return 0; // arm aperture
  float3 sun=normalize(float3(-.5,.8,.45));
  float light=.69+.31*saturate(dot(n,sun))+.04*n.y;
  float sheen=pow(saturate(dot(n,normalize(sun+float3(0,0,1)))),18);
  int tag=(int)round(255*p.material.a);
+ if(mode.w!=0 && tag>240 && tag<248) {
+   float4 c=bakeColour.Sample(linearClamp,p.itemUV),b=bakeSurface.Sample(linearClamp,p.itemUV);
+   float3 bn=b.xyz*2-1;bn.x*=mode.w;
+   bn=normalize(mul((float3x3)panel,bn));
+   float3 v=normalize(eye[p.layer].xyz-p.local);
+   // Thin straps are single sheets. Light the side that is seen.
+   if(dot(bn,v)<-.3)bn=-bn;
+   float3 albedo=pow(abs(c.rgb),2.2);
+   int index=tag<247?tag-240:0;
+   if(index>0 && index==(int)slope.w)albedo*=1.55;
+   if(index>0 && index==(int)taper.w)albedo=lerp(albedo,float3(.17,.70,.46),.6);
+   float3 shade=lit(albedo,c.a,b.a,bn,v);
+   return float4(pow(shade/(1+.18*shade),1/2.2),1);
+ }
  bool goods=tag>=248 && tag<=250;
  float4 color;
  if(tag>1){
-   int tab=255-tag;
-   if(tab>0 && tab<=4 && tab==(int)taper.w)return float4(.45,.86,.71,1);
+   int tab=tag>240 && tag<247?tag-240:0;
+   if(tab>0 && tab==(int)taper.w)return float4(.45,.86,.71,1);
    float2 grid=floor(p.uv*(goods?float2(1024,768):float2(175,85)));
    float speckle=frac(sin(dot(grid,float2(12.9898,78.233)))*43758.5453);
    float selected=tab>0 && tab==(int)slope.w?.25:0;
@@ -226,7 +293,7 @@ void UiRenderer::composite(ID3D11Texture2D* eyes,const Mat4 (&eyeVP)[2],const Ui
     composite(eyes,eyeVP,std::vector<UiDraw>{{surface,pointer}});
 }
 void UiRenderer::composite(ID3D11Texture2D* eyes,const Mat4 (&eyeVP)[2],const std::vector<UiDraw>& panels,
-                           ID3D11ShaderResourceView* sceneDepth) {
+                           ID3D11ShaderResourceView* sceneDepth,const UiArms* arms) {
     auto& p=*impl_;
     for(const auto& panel:panels)if(panel.wrist && uiSurfaceValid(panel.surface)) {
         auto& capture=p.captures[panel.surface.captureId];
@@ -234,7 +301,7 @@ void UiRenderer::composite(ID3D11Texture2D* eyes,const Mat4 (&eyeVP)[2],const st
         if(!capture.texture || !(art==*panel.wrist)) {
             const auto pixels=paintWrist(*panel.wrist);
             const auto& a=*panel.wrist;
-            p.ensure(capture,a.lining?packWidth:a.book?bookWidth:wristWidth,a.lining?packHeight:a.book?bookHeight:wristHeight,true);
+            p.ensure(capture,artWidth(a),artHeight(a),true);
             p.context->UpdateSubresource(capture.texture.Get(),0,nullptr,pixels.data(),capture.width*4,0);
             p.context->GenerateMips(capture.source.Get());
             art=*panel.wrist;
@@ -248,12 +315,12 @@ void UiRenderer::composite(ID3D11Texture2D* eyes,const Mat4 (&eyeVP)[2],const st
     // wins at each eye pixel, matching geometric input even for intersecting
     // windows. Sparse panel pixels show the world, not a clickable window
     // hidden behind them. The world itself is still traversed only once.
-    for(const auto& panel:panels)compositeOne(eyes,eyeVP,panel.surface,panel.pointer,true,sceneDepth);
+    for(const auto& panel:panels)compositeOne(eyes,eyeVP,panel.surface,panel.pointer,true,sceneDepth,arms);
     // On exactly coplanar ties the first candidate wins, as in UiSpace::input.
-    for(auto i=panels.rbegin();i!=panels.rend();++i)compositeOne(eyes,eyeVP,i->surface,i->pointer,false,sceneDepth);
+    for(auto i=panels.rbegin();i!=panels.rend();++i)compositeOne(eyes,eyeVP,i->surface,i->pointer,false,sceneDepth,arms);
 }
 void UiRenderer::compositeOne(ID3D11Texture2D* eyes,const Mat4 (&eyeVP)[2],const UiSurface& surface,const UiPointerResult& pointer,
-                              bool depthOnly,ID3D11ShaderResourceView* sceneDepth) {
+                              bool depthOnly,ID3D11ShaderResourceView* sceneDepth,const UiArms* arms) {
     auto& p=*impl_;if(!ready(surface.captureId) || !uiSurfaceValid(surface)) return;
     auto& capture=p.captures.at(surface.captureId);
     auto& output=p.output;if(output.texture.Get()!=eyes)output={};D3D11_TEXTURE2D_DESC desc{};eyes->GetDesc(&desc);
@@ -269,7 +336,7 @@ void UiRenderer::compositeOne(ID3D11Texture2D* eyes,const Mat4 (&eyeVP)[2],const
     const bool mesh=surface.shape!=Shape::Plane;
     // A lifted item keeps trigger capture out in the air. Only mark a
     // destination while the tip or ray actually intersects the pack.
-    const bool showCursor=pointer.hover || (pointer.captured && surface.shape!=Shape::Pack);
+    const bool showCursor=pointer.hover || (pointer.captured && surface.shape!=Shape::Pack && surface.shape!=Shape::Case);
     const float cursor=showCursor && !pointer.tab?(mesh?2.f:1.f):(mesh?-1.f:0.f);
     Constants constants{{eyeVP[0],eyeVP[1]},inverse(view(surface.pose)),{(float(pointer.x)-surface.cropX)/w,(float(pointer.y)-surface.cropY)/h,cursor,pointer.held?1.f:0.f},{surface.widthMeters,surface.heightMeters,w,h},{float(surface.cropX)/surface.widthPixels,float(surface.cropY)/surface.heightPixels,w/surface.widthPixels,h/surface.heightPixels}};
     const auto& t=surface.taper;
@@ -284,6 +351,27 @@ void UiRenderer::compositeOne(ID3D11Texture2D* eyes,const Mat4 (&eyeVP)[2],const
     constants.preview[0]=rect.left;constants.preview[1]=rect.top;
     constants.preview[2]=rect.right;constants.preview[3]=rect.bottom;constants.mode[0]=rect.mode;
     constants.mode[2]=(sceneDepth && mesh)?1.f:0.f;
+    constants.eye[0][3]=depthOnly?1.f:0.f;
+    const auto* finish=mesh?p.gearTextures(surface.shape):nullptr;
+    constants.mode[3]=!finish?0.f:surface.shape==Shape::LeftCuff?-1.f:1.f;
+    for(unsigned i=0;i<2;++i) {
+        // Each eye is where its projection collapses: clip (0,0,1,0).
+        const auto back=inverse(eyeVP[i]);
+        constants.back[i]=back;
+        const float depth=back.m[3][2];
+        for(unsigned j=0;j<3;++j)constants.eye[i][j]=std::abs(depth)>1.e-9f?back.m[j][2]/depth:0.f;
+    }
+    constants.reach[0]=1.f/desc.Width;constants.reach[1]=1.f/desc.Height;
+    // A cuff is worn on the arm and stays part of the scenery around it.
+    constants.reach[2]=arms && surface.shape!=Shape::LeftCuff && surface.shape!=Shape::RightCuff?1.f:0.f;
+    if(arms)for(unsigned i=0;i<3;++i)if(arms->arm[i].valid) {
+        const auto& a=arms->arm[i];
+        const Vec3 joints[]={a.elbow,a.wrist,a.tip};
+        for(unsigned j=0;j<3;++j) {
+            float* to=constants.arm[i*3+j];
+            to[0]=joints[j].x;to[1]=joints[j].y;to[2]=joints[j].z;to[3]=j==1?.10f:j?0.f:i==2?.08f:.075f;
+        }
+    }
     p.context->UpdateSubresource(p.constants.Get(),0,nullptr,&constants,0,0);
     auto target=output.view.Get();p.context->OMSetRenderTargets(depthOnly?0:1,depthOnly?nullptr:&target,output.depthView.Get());p.context->OMSetBlendState(p.compositeBlend.Get(),nullptr,0xffffffff);p.context->OMSetDepthStencilState(depthOnly?p.panelDepthWrite.Get():p.panelDepthRead.Get(),0);
     D3D11_VIEWPORT viewport{0,0,float(desc.Width),float(desc.Height),0,1};p.context->RSSetViewports(1,&viewport);p.context->RSSetState(p.raster.Get());
@@ -309,11 +397,15 @@ void UiRenderer::compositeOne(ID3D11Texture2D* eyes,const Mat4 (&eyeVP)[2],const
     auto cb=p.constants.Get();p.context->VSSetConstantBuffers(0,1,&cb);p.context->GSSetConstantBuffers(0,1,&cb);p.context->PSSetConstantBuffers(0,1,&cb);
     auto source=capture.source.Get();auto sampler=p.sampler.Get();p.context->PSSetShaderResources(0,1,&source);p.context->PSSetSamplers(0,1,&sampler);
     if(!depthOnly || mesh)p.context->PSSetShaderResources(2,1,&sceneDepth);
+    if(finish) {
+        ID3D11ShaderResourceView* views[]={finish->colour.Get(),finish->surface.Get()};
+        p.context->PSSetShaderResources(3,2,views);
+    }
     // The prepass and controller use the single unsplit mesh. Only colour
     // rendering needs a resource change between differently finished goods.
     auto art=p.artwork.find(surface.captureId);
     unsigned first=0;
-    if(!depthOnly && (surface.shape==Shape::Pack || surface.shape==Shape::Item) &&
+    if(!depthOnly && (surface.shape==Shape::Pack || surface.shape==Shape::Case || surface.shape==Shape::Item) &&
        art!=p.artwork.end() && art->second.lining) {
         const auto& lining=*art->second.lining;
         auto draw=[&](unsigned end,ID3D11ShaderResourceView* view) {
@@ -326,7 +418,7 @@ void UiRenderer::compositeOne(ID3D11Texture2D* eyes,const Mat4 (&eyeVP)[2],const
             p.context->PSSetShaderResources(1,1,&view);
             p.context->Draw(end-first,first);first=end;
         };
-        const auto& spans=surface.shape==Shape::Pack?lining.finishes:lining.looseFinishes;
+        const auto& spans=surface.shape==Shape::Item?lining.looseFinishes:lining.finishes;
         for(const auto& span:spans) {
             if(span.first<first || span.first>count || span.count>count-span.first)continue;
             if(auto view=p.itemFinish(span.diffuse)) {

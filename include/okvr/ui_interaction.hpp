@@ -61,6 +61,11 @@ struct UiPointerInput {
 };
 enum class UiEventKind { Move,Down,Up,Scroll };
 struct UiEvent {UiEventKind kind;int x{},y{},value{};};
+// The player's own arms, elbow to wrist to fingertips, and then whatever
+// weapon is held, from end to end, in tracking space.
+// Only they may cover an open book, slate or container: a shelf the reader
+// happens to stand in must not cut the page in half.
+struct UiArms {struct Arm {Vec3 elbow,wrist,tip;bool valid{};} arm[3];};
 struct UiPointerResult {
     std::vector<UiEvent> events;
     bool hover{},captured{};

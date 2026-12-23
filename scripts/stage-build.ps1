@@ -28,9 +28,17 @@ foreach($name in $files){
 $config=Get-Content -LiteralPath (Join-Path $project 'config\OpenKenshiVR.ini') -Raw
 if($Stereo){$config=$config -replace 'experimental_stereo=0','experimental_stereo=1'}
 [IO.File]::WriteAllText((Join-Path $candidate 'OpenKenshiVR.ini'),$config)
-$manifest=@{utc=[DateTime]::UtcNow.ToString('o');abi=11;experimental_stereo=$Stereo.IsPresent;game_launched=$false;modules=@()}
+$manifest=@{utc=[DateTime]::UtcNow.ToString('o');abi=12;experimental_stereo=$Stereo.IsPresent;game_launched=$false;modules=@()}
 foreach($name in $files){$manifest.modules+=@{file=$name;sha256=(Get-FileHash -LiteralPath (Join-Path $candidate $name) -Algorithm SHA256).Hash}}
 $manifest | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $candidate 'build-manifest.json')
+# Generated models have one fixed slot and are rebuilt, never archived. The
+# plugin checks each file and falls back to its built-in shape if one is bad.
+$gear=Join-Path $project 'build\Release\gear'
+$gearStage=Join-Path $stage 'OpenKenshiVR\gear'
+$models=@(Get-ChildItem -LiteralPath $gear -Filter '*.okg' -File -ErrorAction SilentlyContinue)
+if($models.Count){New-Item -ItemType Directory -Path $gearStage -Force | Out-Null}
+foreach($model in $models){Copy-Item -LiteralPath $model.FullName -Destination (Join-Path $gearStage $model.Name) -Force}
+if(!$models.Count){Write-Warning 'No VR gear models staged. Run: python tools/build_gear.py'}
 $saved=@();$installed=@()
 try {
     foreach($name in @($files)+@('OpenKenshiVR.ini','build-manifest.json')) {

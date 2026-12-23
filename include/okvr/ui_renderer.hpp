@@ -18,10 +18,10 @@ public:
     bool ready(uint64_t surfaceId=UINT64_MAX) const;
     void composite(ID3D11Texture2D* eyes,const Mat4 (&eyeVP)[2],const UiSurface& surface,const UiPointerResult& pointer);
     void composite(ID3D11Texture2D* eyes,const Mat4 (&eyeVP)[2],const std::vector<UiDraw>& panels,
-                   ID3D11ShaderResourceView* sceneDepth=nullptr);
+                   ID3D11ShaderResourceView* sceneDepth=nullptr,const UiArms* arms=nullptr);
 private:
     void compositeOne(ID3D11Texture2D* eyes,const Mat4 (&eyeVP)[2],const UiSurface& surface,const UiPointerResult& pointer,
-                      bool depthOnly,ID3D11ShaderResourceView* sceneDepth=nullptr);
+                      bool depthOnly,ID3D11ShaderResourceView* sceneDepth=nullptr,const UiArms* arms=nullptr);
     struct Impl;std::unique_ptr<Impl> impl_;
 };
 }

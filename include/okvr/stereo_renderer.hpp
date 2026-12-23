@@ -45,7 +45,7 @@ public:
     // composited once into both final eyes using the same panel as raycasts.
     bool uiReady() const;
     void compositeUi(ID3D11Texture2D* eyes,const Mat4 (&eyeVP)[2],const UiSurface& surface,const UiPointerResult& pointer);
-    void compositeUi(ID3D11Texture2D* eyes,const Mat4 (&eyeVP)[2],const std::vector<UiDraw>& panels);
+    void compositeUi(ID3D11Texture2D* eyes,const Mat4 (&eyeVP)[2],const std::vector<UiDraw>& panels,const UiArms* arms=nullptr);
     void uiDrawScope(uint64_t surfaceId);
     bool uiSurfaceReady(uint64_t surfaceId) const;
     // Borrowed pointer, valid while this renderer owns the original resource.

@@ -61,6 +61,14 @@ void arrange(PackLayout& out,unsigned page) {
         }
         if(!placed)extra.push_back(i);
     }
+    if(out.stock) {
+        // One shelf at a time. The lid keeps the bill or their clothing.
+        if(main>=0)extra.insert(extra.begin(),unsigned(main));
+        out.pages=std::max(1u,unsigned(extra.size()));out.page=page%out.pages;
+        if(!extra.empty())out.bays.push_back(fit(extra[out.page],773,101,804,905));
+        out.bays.insert(out.bays.end(),equipment.begin(),equipment.end());
+        return;
+    }
     out.pages=1+unsigned(extra.size());
     out.page=page%out.pages;
     if(out.page<extra.size()) {
@@ -153,6 +161,16 @@ struct Bag:MeshBuilder {
             padAt(243+j*23.f,y,-83,14,5,5,2,ropeColor);
     }
     static constexpr auto ropeColor=rgb(0xb49a75);
+    // The modelled pack brings everything except the live lining.
+    void lining() {
+        for(auto span:{std::pair<float,float>{0.f,688.f},{728.f,1600.f}}) {
+            const size_t first=m.size();
+            patch(1,1,0,[&](float u,float v) {
+                return Vec3{span.first+u*(span.second-span.first),-packHeight*v,0};
+            });
+            for(size_t i=first;i<m.size();++i)m[i].u=m[i].point.x/packWidth;
+        }
+    }
     void shell() {
         constexpr auto khaki=rgb(0x877656),suede=rgb(0x724832),rope=rgb(0xb29b71);
         // Gusseted main bag and a thin leather equipment flap on the hinge.
@@ -161,13 +179,7 @@ struct Bag:MeshBuilder {
         padAt(339,555,-37,734,1164,66,51,hide);
         padAt(340,559,-10,710,1147,17,32,edge);
         // Lining. Separate halves preserve the hinge and flat square cells.
-        for(auto span:{std::pair<float,float>{0.f,688.f},{728.f,1600.f}}) {
-            const size_t first=m.size();
-            patch(1,1,0,[&](float u,float v) {
-                return Vec3{span.first+u*(span.second-span.first),-packHeight*v,0};
-            });
-            for(size_t i=first;i<m.size();++i)m[i].u=m[i].point.x/packWidth;
-        }
+        lining();
         sideTrim(1,0,1120,4,13,suede);
         for(float y:{1.f,1119.f})trim(0,689,y,5,12,suede);
         // Front lips rise from the base. Coloured piping and whipstitching
@@ -493,7 +505,7 @@ struct Goods:MeshBuilder {
     static constexpr auto wearMetal=rgb(0xb3a992),ropeColor=rgb(0xb49a75);
 };
 }
-std::shared_ptr<const PackLayout> makePack(const OkvrPackState& state,unsigned page,int lifted) {
+std::shared_ptr<const PackLayout> makePack(const OkvrPackState& state,unsigned page,int lifted,bool stock) {
     auto layout=std::make_shared<PackLayout>();
     auto& out=*layout;
     if(state.itemCount<=OKVR_PACK_ITEMS && state.sectionCount<=OKVR_PACK_SECTIONS) {
@@ -508,10 +520,12 @@ std::shared_ptr<const PackLayout> makePack(const OkvrPackState& state,unsigned p
                 out.state.overflow=1;
         }
     } else out.state.overflow=1;
-    out.lifted=lifted;
+    out.lifted=lifted;out.stock=stock;
     if(!out.state.overflow)arrange(out,page);
     Bag bag;
-    bag.shell();
+    const Mesh& model=gearMesh(stock?Shape::Case:Shape::Pack);
+    if(model.empty())bag.shell();
+    else bag.lining();
     for(const auto& bay:out.bays)bag.stitch(bay);
     // The user's hand can turn to a different compartment. Its mesh,
     // finish and tally remain independent of the visible page's contents.
@@ -554,6 +568,8 @@ std::shared_ptr<const PackLayout> makePack(const OkvrPackState& state,unsigned p
     }
     contact(out,bag.m);
     bag.finish();
+    // Appended last, so every finish span above keeps its position.
+    bag.m.insert(bag.m.end(),model.begin(),model.end());
     out.mesh=std::make_shared<Mesh>(std::move(bag.m));
     out.bounds=std::make_shared<GearBounds>(*out.mesh);
     return layout;

@@ -5,9 +5,13 @@
 #pragma pack(push,8)
 // This header is shared with the VS2010 adapter. No C++ library objects or
 // ownership cross the module boundary. All matrices are row-major.
-#define OKVR_GAME_ABI 11u
+#define OKVR_GAME_ABI 12u
 #define OKVR_MAX_UI_SURFACES 24u
-enum OkvrUiSurfaceKind { OKVR_SURFACE_WINDOW=1,OKVR_SURFACE_WRIST=2,OKVR_SURFACE_ADORNMENT=3,OKVR_SURFACE_DRAG=4,OKVR_SURFACE_HUD=5,OKVR_SURFACE_PACK=6,OKVR_SURFACE_BOOK=7,OKVR_SURFACE_BAG=8 };
+enum OkvrUiSurfaceKind { OKVR_SURFACE_WINDOW=1,OKVR_SURFACE_WRIST=2,OKVR_SURFACE_ADORNMENT=3,OKVR_SURFACE_DRAG=4,OKVR_SURFACE_HUD=5,OKVR_SURFACE_PACK=6,OKVR_SURFACE_BOOK=7,OKVR_SURFACE_BAG=8,
+    // A native window whose content is fully published in OkvrSlateState.
+    OKVR_SURFACE_REPLACED=9,OKVR_SURFACE_SLATE=10,
+    OKVR_SURFACE_SPEECH=11, // Words over a speaker's head, at anchor in the world
+    OKVR_SURFACE_TRADE=12 }; // The other side of a trade, a body or a chest
 #define OKVR_WRIST_ID 0x7fffffffu
 #define OKVR_RIGHT_WRIST_ID 0x7ffffffeu
 #define OKVR_BOOK_ID 0x7ffffffdu
@@ -18,10 +22,40 @@ struct OkvrUiSurfaceInfo {
     int32_t x,y,width,height;
     char name[96];
     uint64_t ownerId;
+    float anchor[3]; // Absolute game units, for speech only
 };
 struct OkvrObjectKey { uint32_t type,container,containerSerial,index,serial; };
 #define OKVR_PACK_ID 0x7ffffffcu
 #define OKVR_ITEM_ID 0x7ffffffbu
+#define OKVR_SLATE_ID 0x7ffffffau
+#define OKVR_TRADE_ID 0x7ffffff9u
+#define OKVR_SLATE_LINES 16u
+#define OKVR_SKILLS 40u
+#define OKVR_SQUAD 48u
+enum OkvrSlateMode { OKVR_SLATE_NONE=0,OKVR_SLATE_TALK=1,OKVR_SLATE_ORDERS=2 };
+// Text of the live conversation or order list, UTF-8, colour codes removed.
+struct OkvrSlateState {
+    uint64_t revision;
+    uint32_t mode,lineCount;
+    char title[96],speaker[96],body[1024];
+    char lines[OKVR_SLATE_LINES][256];
+};
+struct OkvrSkill { char name[40];int32_t base,current; };
+struct OkvrSquadMember {
+    OkvrObjectKey key;
+    char name[48];
+    int32_t blood,hunger; // percent and native hunger, -1 when unknown
+    uint32_t down,dead;
+};
+struct OkvrRosterState {
+    uint64_t revision;
+    OkvrObjectKey owner;
+    uint32_t skillCount,memberCount;
+    int32_t money,day,minute;
+    char ownerName[48];
+    OkvrSkill skills[OKVR_SKILLS];
+    OkvrSquadMember members[OKVR_SQUAD];
+};
 #define OKVR_PACK_SECTIONS 24u
 #define OKVR_PACK_ITEMS 512u
 struct OkvrPackSection {
@@ -46,6 +80,20 @@ struct OkvrPackState {
     OkvrPackSection sections[OKVR_PACK_SECTIONS];
     OkvrPackItem items[OKVR_PACK_ITEMS];
 };
+// What stands open beside the pack. Stock has the pack's own form so both are
+// drawn, aimed at and lifted from by the same code. Results use Kenshi's own
+// numbering, plus one for goods which need the full menu.
+enum OkvrTradeResult { OKVR_TRADE_DONE=0,OKVR_TRADE_STOLEN=100,OKVR_TRADE_OPEN_BAG=101 };
+struct OkvrTradeState {
+    uint32_t paid,resultSerial,result,resultMode;
+    int32_t myMoney,theirMoney;
+    char title[64];
+    // Offers for the pack's items, valid for exactly this pack revision.
+    uint64_t offerRevision;
+    int32_t offer[OKVR_PACK_ITEMS],price[OKVR_PACK_ITEMS];
+    OkvrPackState stock; // Last, so a short stock is copied short.
+};
+enum OkvrTradeMode { OKVR_TRADE_NONE=0,OKVR_TRADE_TAKE=1,OKVR_TRADE_GIVE=2,OKVR_TRADE_CLOSE=3 };
 struct OkvrPackMove {
     uint64_t revision;
     OkvrObjectKey item;
@@ -85,9 +133,20 @@ struct OkvrFrameInput {
     OkvrPose heldWeaponWorld;
     uint64_t uiTargetId;
     uint32_t uiInteractionActive;
+    uint32_t uiResting; // A pointer only rests on VR gear; nothing is pressed or held.
     uint32_t wristAction,wristWasOpen,gearHand,packHeldMask;
     OkvrObjectKey wristOwner;
     OkvrPackMove packMove;
+    // Lifted out of one container and let go over the other. The revision
+    // belongs to the container it came from.
+    uint32_t tradeMode;
+    OkvrPackMove tradeMove;
+    // One-based answer or order on exactly this slate revision. Dismiss
+    // puts an order list away. Neither can reach a later conversation.
+    uint64_t slateRevision;
+    uint32_t slateLine,slateDismiss;
+    uint32_t selectValid,speedRequest; // speed is 1, 2 or 5
+    OkvrObjectKey selectMember;
 };
 struct OkvrCuffFit {
     // Offset from the solved axis in XR local meters, at 7% and 85% of
@@ -116,6 +175,9 @@ struct OkvrGameState {
     float meleeStart[3],meleeEnd[3];
     OkvrPose heldWeaponWorld;
     uint32_t supportGripReady,uiContext;
+    // Layout size of the native GUI. It keeps a desktop shape while the eye
+    // image follows the headset. Zero means the eye image size.
+    uint32_t uiWidth,uiHeight;
     float cameraFar; // Native configured far distance, before the VR override.
     uint32_t uiStats;
     uint32_t uiSurfaceCount;
@@ -136,6 +198,11 @@ struct OkvrGameState {
     // Keep large item arrays out of the native action queue and its stack.
     OkvrPackState* pack;
     float limbHealth[4],limbMax[4];
+    // Host-owned storage with the same contract as pack.
+    OkvrSlateState* slate;
+    OkvrRosterState* roster;
+    OkvrTradeState* trade;
+    float gameSpeed;
 };
 enum OkvrRenderEvent {OKVR_RENDER_ENTER=1,OKVR_RENDER_LEAVE=2,OKVR_RENDER_BIND_VERTEX=3};
 enum OkvrRenderKind {OKVR_RENDER_SHARED=0,OKVR_RENDER_WORLD=1,OKVR_RENDER_SCREEN=2,OKVR_RENDER_OBJECT=3};

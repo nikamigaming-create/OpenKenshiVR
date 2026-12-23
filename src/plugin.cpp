@@ -2,6 +2,7 @@
 #include <windows.h>
 #include <d3d11.h>
 #include <wrl/client.h>
+#include "okvr/eye_size.hpp"
 #include "okvr/log.hpp"
 #include "okvr/game_bridge.h"
 #include "okvr/d3d_hooks.hpp"
@@ -49,12 +50,15 @@ struct State {
     bool gameReady{},gameAttempted{};
     OkvrGameState gameState{};
     OkvrPackState packState{};
+    OkvrSlateState slateState{};
+    OkvrTradeState tradeState{};
+    OkvrRosterState rosterState{};
     std::unique_ptr<StereoRenderer> stereo;
     XrHost xr;
     bool experimentalStereo=false,xrAttempted=false,xrFrame=false,gpuFrame=false,mainWorkspace=false,referenceValid=false;
     Pose referenceHead;
     UINT width=0,height=0;
-    float unitsPerMeter=8.55f;
+    float unitsPerMeter=8.55f,gripPitch=0;
     float frameFar=1000.f;
     bool lastFramePresented=false;
     bool uiReady=false;
@@ -225,7 +229,7 @@ void fillInput(OkvrFrameInput& input) {
     HapticRequest pulses[8];unsigned count=0;
     AcquireSRWLockExclusive(&hapticLock);count=hapticCount;std::copy_n(hapticRequests,count,pulses);hapticCount=0;ReleaseSRWLockExclusive(&hapticLock);
     for(unsigned i=0;i<count;++i) s.xr.haptic(pulses[i].hand,pulses[i].amplitude,pulses[i].seconds);
-    input.predictedTime=s.xr.predictedTime();input.focused=s.xr.focused();input.width=s.width;input.height=s.height;fillPose(input.head,s.xr.head());
+    input.predictedTime=s.xr.predictedTime();input.focused=s.xr.focused();input.width=s.gameState.uiWidth?s.gameState.uiWidth:s.width;input.height=s.gameState.uiHeight?s.gameState.uiHeight:s.height;fillPose(input.head,s.xr.head());
     input.renderActive=input.focused;input.unitsPerMeter=s.unitsPerMeter;
     // SkyX sizes its dome from the native camera far distance. An arbitrary
     // shorter eye far plane clips that dome and exposes old HDR target pixels.
@@ -235,7 +239,7 @@ void fillInput(OkvrFrameInput& input) {
     const auto culling=projection(envelope.fov,envelope.nearZ*s.unitsPerMeter,envelope.farZ*s.unitsPerMeter,false);
     std::memcpy(input.centerProjection,&culling,sizeof(culling));
     for(unsigned i=0;i<2;++i) {
-        const auto& hand=s.xr.hand(i);auto& out=input.hands[i];fillPose(out.grip,hand.pose);fillPose(out.aim,hand.aim);
+        const auto& hand=s.xr.hand(i);auto& out=input.hands[i];fillPose(out.grip,handFromGrip(hand.pose,i,s.gripPitch));fillPose(out.aim,hand.aim);
         out.tracked=hand.tracked;out.aimTracked=hand.aimTracked;out.trigger=hand.trigger;out.squeeze=hand.squeeze;out.stickX=hand.stickX;out.stickY=hand.stickY;
         out.select=hand.select;out.primary=hand.primary;out.secondary=hand.secondary;out.stickClick=hand.stickClick;out.menu=hand.menu;
         fillPose(input.eyePose[i],s.xr.eye(i).pose);const auto p=projection(s.xr.eye(i).fov,.03f,s.frameFar,true);std::memcpy(input.eyeProjection[i],&p,sizeof(p));
@@ -294,7 +298,7 @@ void finishRenderer() {
             // Resource transfer is GPU-only. This is one array copy into XR,
             // plus one eye copied to the desktop mirror, not zero copy.
             selectStereoRenderer(nullptr,nullptr);
-            s.uiReady=s.stereo->uiReady() || s.ui.panels.count(OKVR_WRIST_ID)!=0;
+            s.uiReady=s.stereo->uiReady() || s.ui.panels.count(OKVR_WRIST_ID)!=0 || s.ui.panels.count(OKVR_SLATE_ID)!=0;
             if(s.uiReady) {
                 Mat4 eyeVP[2];for(unsigned i=0;i<2;++i) eyeVP[i]=multiply(projection(s.xr.eye(i).fov,.03f,s.frameFar,true),view(s.xr.eye(i).pose));
                 // Join this image's native solved wrist to its XR sample;
@@ -303,7 +307,8 @@ void finishRenderer() {
                 std::vector<UiDraw> panels;
                 for(const auto& p:s.ui.panels)panels.push_back({p.second.surface,p.first==s.ui.target?s.ui.pointer:UiPointerResult{},p.second.custom()?&p.second.art:nullptr});
                 if(s.ui.loose.visible)panels.push_back({s.ui.loose,{}});
-                s.stereo->compositeUi(eyes,eyeVP,panels);
+                const UiArms arms=uiArms(s.gameState,s.frameInput);
+                s.stereo->compositeUi(eyes,eyeVP,panels,&arms);
                 // Match compositeOne's inclusion policy and reverse color-pass
                 // order, including this image's solved/expanded wrist. Count
                 // overflow is rejected by capture rather than silently omitted.
@@ -323,6 +328,7 @@ void finishRenderer() {
     if(s.measureTiming)s.timing.closeGpu(s.context.Get());
     s.xr.end();
     if(s.measureTiming)s.timing.end(s.context.Get(),s.gameState.inGame && !s.gameState.loading,s.lastFramePresented);
+    if(submittedEyes)streamEyeImages(s.context.Get(),submittedEyes,s.frames);
     if(submittedEyes)captureEyeImages(s.context.Get(),submittedEyes,s.frames,s.xr.submittedFrames(),s.frameInput,s.gameState,renderedSurfaces,renderedSurfaceCount,s.stereo->stats().gearDepth);
 }
 void managerHook(void* manager) {
@@ -340,7 +346,7 @@ void managerHook(void* manager) {
             }
             OkvrFrameInput input{}; input.size=sizeof(input); input.abi=OKVR_GAME_ABI; input.frameId=s.frames;
             fillInput(input);
-            s.gameState={};s.gameState.size=sizeof(s.gameState);s.gameState.pack=&s.packState;
+            s.gameState={};s.gameState.size=sizeof(s.gameState);s.gameState.pack=&s.packState;s.gameState.slate=&s.slateState;s.gameState.roster=&s.rosterState;s.gameState.trade=&s.tradeState;
             if(s.gameBegin(&input,&s.gameState)!=1) s.gameState.ready=0;
             if(s.measureTiming)s.timing.openGpu(s.context.Get());
             beginRenderer();
@@ -361,6 +367,64 @@ void managerHook(void* manager) {
 void hook(void* target,void* replacement,void** original) {
     auto status=MH_CreateHook(target,replacement,original);
     if(status!=MH_OK) throw std::runtime_error(std::string("Create hook: ")+MH_StatusToString(status));
+}
+// The game sizes every render target from its window's client area. Tell the
+// D3D11 module that this area is one eye, and the window on the desktop can
+// stay a small mirror. Only the main window is affected, by its class.
+using ClientRect=BOOL(WINAPI*)(HWND,LPRECT);
+ClientRect clientRect=GetClientRect;
+EyeSize eyeTarget;
+BOOL WINAPI eyeClientRect(HWND window,LPRECT rect) {
+    const BOOL result=clientRect(window,rect);
+    if(!result || !rect || !eyeTarget.width || rect->right<64 || rect->bottom<64 || GetParent(window))return result;
+    *rect={0,0,LONG(eyeTarget.width),LONG(eyeTarget.height)};
+    return result;
+}
+bool redirectImport(HMODULE image,const char* library,const char* name,void* replacement,void** original) {
+    const auto base=reinterpret_cast<uint8_t*>(image);
+    const auto* dos=reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
+    const auto* nt=reinterpret_cast<const IMAGE_NT_HEADERS*>(base+dos->e_lfanew);
+    const auto& directory=nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
+    if(!directory.VirtualAddress)return false;
+    for(auto* entry=reinterpret_cast<const IMAGE_IMPORT_DESCRIPTOR*>(base+directory.VirtualAddress);entry->Name;++entry) {
+        if(_stricmp(reinterpret_cast<const char*>(base+entry->Name),library) || !entry->OriginalFirstThunk)continue;
+        auto* names=reinterpret_cast<const IMAGE_THUNK_DATA*>(base+entry->OriginalFirstThunk);
+        auto* slots=reinterpret_cast<IMAGE_THUNK_DATA*>(base+entry->FirstThunk);
+        for(;names->u1.AddressOfData;++names,++slots) {
+            if(IMAGE_SNAP_BY_ORDINAL(names->u1.Ordinal))continue;
+            const auto* item=reinterpret_cast<const IMAGE_IMPORT_BY_NAME*>(base+names->u1.AddressOfData);
+            if(std::strcmp(reinterpret_cast<const char*>(item->Name),name))continue;
+            DWORD old=0;
+            if(!VirtualProtect(slots,sizeof(*slots),PAGE_READWRITE,&old))return false;
+            *original=reinterpret_cast<void*>(slots->u1.Function);
+            slots->u1.Function=reinterpret_cast<ULONGLONG>(replacement);
+            VirtualProtect(slots,sizeof(*slots),old,&old);
+            return true;
+        }
+    }
+    return false;
+}
+float iniNumber(const std::string& ini,const char* key,float fallback,float low,float high,const char* section="renderer") {
+    char text[32]{};GetPrivateProfileStringA(section,key,"",text,sizeof(text),ini.c_str());
+    char* end=nullptr;const float value=std::strtof(text,&end);
+    return end!=text && *end==0 && std::isfinite(value) && value>=low && value<=high?value:fallback;
+}
+void chooseResolution(const std::string& ini) {
+    EyeSize wish,limit;
+    const float scale=iniNumber(ini,"eye_scale",1.f,0.f,2.f),budget=iniNumber(ini,"eye_megapixels",2.6f,.4f,16.f);
+    if(!scale) {log("Eye resolution: following the desktop window (eye_scale=0)");return;}
+    if(!XrHost::recommendedSize(wish.width,wish.height,limit.width,limit.height)) {log("Eye resolution: no headset yet; following the desktop window");return;}
+    // An exact size replaces the headset's wish, never its limits.
+    const EyeSize exact{unsigned(iniNumber(ini,"eye_width",0,640,8192)),unsigned(iniNumber(ini,"eye_height",0,640,8192))};
+    const bool forced=exact.width && exact.height;
+    const EyeSize size=chooseEyeSize(forced?exact:wish,limit,forced?1.f:scale,forced?70.f:budget);
+    HMODULE renderer=GetModuleHandleW(L"RenderSystem_Direct3D11_x64.dll");
+    void* original=nullptr;
+    if(!size.width || !renderer || !redirectImport(renderer,"USER32.dll","GetClientRect",reinterpret_cast<void*>(eyeClientRect),&original)) {
+        log("Eye resolution: cannot size the game's targets (renderer loaded=%u)",unsigned(renderer!=nullptr));return;
+    }
+    clientRect=reinterpret_cast<ClientRect>(original);eyeTarget=size;
+    log("Eye resolution: %ux%u per eye; headset asks for %ux%u, scale=%.2f, budget=%.1f megapixels",size.width,size.height,wish.width,wish.height,scale,budget);
 }
 void install() {
     loadBridge();
@@ -395,8 +459,14 @@ extern "C" __declspec(dllexport) void dllStartPlugin() {
     state->experimentalStereo=GetPrivateProfileIntA("renderer","experimental_stereo",0,ini.c_str())!=0;
     char scale[32]{};GetPrivateProfileStringA("renderer","units_per_meter","8.55",scale,sizeof(scale),ini.c_str());
     char* scaleEnd=nullptr;const auto units=std::strtof(scale,&scaleEnd);if(scaleEnd!=scale && *scaleEnd==0 && std::isfinite(units) && units>=.01f && units<=1000) state->unitsPerMeter=units;
+    state->gripPitch=iniNumber(ini,"grip_pitch",0.f,-90.f,90.f,"hands")*.01745329252f;
+    std::string gearReport;const std::string root=ini.substr(0,ini.find_last_of("\\/"));
+    const unsigned models=loadGear(std::wstring(root.begin(),root.end())+L"\\OpenKenshiVR\\gear",gearReport);
+    log("VR gear models loaded=%u: %s",models,gearReport.c_str());
     if(!state->enabled) { log("OpenKenshiVR observer disabled in configuration"); return; }
-    try {install();pollGameAdapter();log("OpenKenshiVR x64 hooks installed; experimental stereo=%u",unsigned(state->experimentalStereo));}
+    // The adapter applies it while the game renderer starts.
+    if(state->experimentalStereo && GetPrivateProfileIntA("renderer","cascade_shadows",1,ini.c_str()))SetEnvironmentVariableA("OKVR_CASCADE_SHADOWS","1");
+    try {install();if(state->experimentalStereo)chooseResolution(ini);pollGameAdapter();log("OpenKenshiVR x64 hooks installed; experimental stereo=%u",unsigned(state->experimentalStereo));}
     catch(const std::exception& e) {
         log("Plugin initialization failed: %s",e.what());
         if(state->gameReady && state->gameStop) state->gameStop();

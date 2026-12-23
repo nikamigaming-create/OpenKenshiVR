@@ -118,7 +118,8 @@ struct BoneState {Ogre::OldBone* bone;Ogre::Vector3 position,scale;Ogre::Quatern
 struct EntityState {Ogre::Entity* entity;bool skip;};
 struct CameraState {
     Ogre::Camera* camera;Ogre::Vector3 position;Ogre::Quaternion orientation;Ogre::Matrix4 view,projection;bool customView,customProjection;
-    CameraState():camera(0){}
+    Ogre::Radian fov;float aspect;
+    CameraState():camera(0),fov(0),aspect(1){}
 } savedCamera;
 std::vector<BoneState> savedBones;
 std::vector<EntityState> savedEntities;
@@ -246,10 +247,19 @@ bool arm(unsigned side,const Ogre::Vector3& target,const Ogre::Quaternion& wrist
     Ogre::OldBone* elbow=bone(side?"Bip01 R Forearm":"Bip01 L Forearm");
     Ogre::OldBone* wrist=bone(side?"Bip01 R Hand":"Bip01 L Hand");
     if(!upper || !elbow || !wrist || elbow->getParent()!=upper || wrist->getParent()!=elbow) return false;
-    const Ogre::Vector3 shoulder=upper->_getDerivedPosition(),oldElbow=elbow->_getDerivedPosition(),oldWrist=wrist->_getDerivedPosition();
+    Ogre::Vector3 shoulder=upper->_getDerivedPosition(),oldElbow=elbow->_getDerivedPosition(),oldWrist=wrist->_getDerivedPosition();
+    const Ogre::Vector3 lean=reachingShoulder(shoulder,oldElbow,oldWrist,target)-shoulder;
     Ogre::Vector3 desiredElbow;
-    if(!solveArm(shoulder,oldElbow,oldWrist,target,side,desiredElbow,reachableWrist)) return false;
+    if(!solveArm(shoulder+lean,oldElbow+lean,oldWrist+lean,target,side,desiredElbow,reachableWrist)) return false;
     save(upper);save(elbow);save(wrist);
+    if(lean.squaredLength()>0) {
+        Ogre::OldNode* parent=upper->getParent();
+        shoulder+=lean;
+        upper->setPosition(parent?parent->_getDerivedOrientation().Inverse()*(shoulder-parent->_getDerivedPosition())/parent->_getDerivedScale():shoulder);
+        upper->_update(true,false);
+        shoulder=upper->_getDerivedPosition();oldElbow=elbow->_getDerivedPosition();oldWrist=wrist->_getDerivedPosition();
+        if(!solveArm(shoulder,oldElbow,oldWrist,target,side,desiredElbow,reachableWrist)) return false;
+    }
     setDerivedOrientation(upper,(oldElbow-shoulder).getRotationTo(desiredElbow-shoulder)*upper->_getDerivedOrientation());
     setDerivedOrientation(elbow,(wrist->_getDerivedPosition()-elbow->_getDerivedPosition()).getRotationTo(reachableWrist-elbow->_getDerivedPosition())*elbow->_getDerivedOrientation());
     const Ogre::Vector3 a=(elbow->_getDerivedPosition()-shoulder).normalisedCopy();
@@ -426,6 +436,12 @@ void beginRig(const OkvrFrameInput& input,OkvrGameState& output,Character* chara
     camera->setPosition(parent?parent->convertWorldToLocalPosition(headPosition):headPosition);
     camera->setOrientation(parent?parent->convertWorldToLocalOrientation(headRotation):headRotation);
     Ogre::Matrix4 projection;memcpy(projection[0],input.centerProjection,sizeof(input.centerProjection));camera->setCustomProjectionMatrix(true,projection);
+    // The game fits its shadow cascades to the camera's plain field of view,
+    // not to that matrix. Left narrow, long shadows stopped along straight
+    // lines inside the picture. Give it a view that contains both eyes.
+    savedCamera.fov=camera->getFOVy();savedCamera.aspect=camera->getAspectRatio();
+    float fovy=0,aspect=0;
+    if(shadowView(input.centerProjection,fovy,aspect)){camera->setFOVy(Ogre::Radian(fovy));camera->setAspectRatio(aspect);}
     pose(output.trackingOrigin,origin,heading);output.trackingOriginValid=1;output.worldScale=units;
     // The stock diagnostic is an external camera over the untouched native
     // model. It must not hide bones, lock animation or publish our palettes.
@@ -463,7 +479,9 @@ void beginRig(const OkvrFrameInput& input,OkvrGameState& output,Character* chara
         Ogre::OldBone* rElbow=bone("Bip01 R Forearm");
         if(rUpper && rElbow && rElbow->getParent()==rUpper && right->getParent()==rElbow) {
             Ogre::Vector3 previewElbow,previewWrist;
-            if(solveArm(rUpper->_getDerivedPosition(),rElbow->_getDerivedPosition(),right->_getDerivedPosition(),worldBody*wrists[1],1,previewElbow,previewWrist))
+            const Ogre::Vector3 at=rUpper->_getDerivedPosition(),to=worldBody*wrists[1];
+            const Ogre::Vector3 lean=reachingShoulder(at,rElbow->_getDerivedPosition(),right->_getDerivedPosition(),to)-at;
+            if(solveArm(at+lean,rElbow->_getDerivedPosition()+lean,right->_getDerivedPosition()+lean,to,1,previewElbow,previewWrist))
                 anchorRight=bodyWorld*previewWrist;
         }
         const Ogre::Matrix4 relative=originalWrist.inverseAffine()*bodyWorld*left->_getFullTransform();
@@ -606,7 +624,9 @@ void endRig() {
     savedBones.clear();for(size_t i=0;i<savedEntities.size();++i) setEntitySkip(savedEntities[i].entity,savedEntities[i].skip);savedEntities.clear();skeleton=0;
     if(savedCamera.camera) {
         Ogre::Camera* c=savedCamera.camera;c->setPosition(savedCamera.position);c->setOrientation(savedCamera.orientation);
-        c->setCustomViewMatrix(savedCamera.customView,savedCamera.view);c->setCustomProjectionMatrix(savedCamera.customProjection,savedCamera.projection);savedCamera.camera=0;
+        c->setCustomViewMatrix(savedCamera.customView,savedCamera.view);c->setCustomProjectionMatrix(savedCamera.customProjection,savedCamera.projection);
+        if(savedCamera.aspect>0){c->setFOVy(savedCamera.fov);c->setAspectRatio(savedCamera.aspect);}
+        savedCamera.camera=0;
     }
 }
 void stopRig() {InterlockedExchange(&attachmentsEnabled,0);endRig();stopRigGrip();stopRigMetadata();clearRigVisibility();anchored=false;anchorBodyIdentity.reset();settlingBodyIdentity.reset();postureAnchor.reset();snapTurn.reset();inventoriedBodies.clear();boneInventory=false;AttachmentGuard guard(true);attachments.clear();}

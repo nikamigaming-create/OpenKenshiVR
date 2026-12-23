@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "gear_builder.hpp"
+#include <cstring>
+#include <fstream>
+#include <memory>
+#include <string>
 
 namespace okvr {
 namespace {
@@ -103,21 +107,99 @@ struct Builder:MeshBuilder {
                 return Vec3{r*std::cos(u*2*pi),i*.20f+.006f*std::sin(v*2*pi),r*std::sin(u*2*pi)};
             });
         }
-        const uint32_t colors[]={rgb(0xa0452c),rgb(0x37766c),brass,rgb(0x505d75)};
-        for(unsigned j=0;j<4;++j)
-            pad({-.395f+j*.109f,.552f,-.026f},{.046f,.083f,.006f},.012f,colors[j]-((j+1)<<24));
+        const uint32_t colors[]={rgb(0xa0452c),rgb(0x37766c),brass,rgb(0x505d75),rgb(0x6f5a7d),rgb(0x5f7040)};
+        for(unsigned j=0;j<gearTabs;++j)
+            pad({-.405f+j*.162f,.552f,-.026f},{.066f,.083f,.006f},.012f,(colors[j]&0xffffffu)|((241+j)<<24));
+    }
+    void slate() {
+        constexpr float tall=1400.f/980;
+        pad({0,0,-.032f},{.5f,.37f*tall,.010f},.02f,hide);
+        for(float s:{-1.f,1.f}) {
+            pad({s*.512f,0,-.012f},{.026f,.40f*tall,.025f},.012f,rgb(0x6a4a30));
+            pad({0,s*.362f*tall,-.010f},{.55f,.025f*tall,.023f},.012f,rgb(0x6a4a30));
+        }
+        patch(8,4,0,[=](float u,float v){return Vec3{.94f*(u-.5f),.652f*tall*(.5f-v),-.016f};});
     }
 };
+struct Asset {Mesh mesh;std::unique_ptr<GearBounds> bounds;std::shared_ptr<GearFinish> finish;};
+Asset& asset(Shape shape){static Asset all[8];return all[unsigned(shape)<8?unsigned(shape):0];}
 }
 const Mesh& gearMesh(Shape shape) {
+    if(!asset(shape).mesh.empty())return asset(shape).mesh;
     auto make=[](Shape k) {
         Builder b;
         if(k==Shape::Book)b.book();
+        if(k==Shape::Slate)b.slate();
         if(k==Shape::LeftCuff || k==Shape::RightCuff)b.cuff(k==Shape::LeftCuff?-1.f:1.f);
         return std::move(b.m);
     };
-    static const Mesh meshes[]={{},make(Shape::LeftCuff),make(Shape::RightCuff),{},make(Shape::Book),{}};
+    static const Mesh meshes[]={{},make(Shape::LeftCuff),make(Shape::RightCuff),{},make(Shape::Book),{},make(Shape::Slate)};
     const unsigned idx=unsigned(shape);
     return idx<std::size(meshes)?meshes[idx]:meshes[0];
+}
+const GearBounds* gearBounds(Shape shape){return asset(shape).bounds.get();}
+const GearFinish* gearFinish(Shape shape){return asset(shape).finish.get();}
+bool readGear(const std::vector<uint8_t>& bytes,Mesh& mesh,GearFinish& finish) {
+    static_assert(sizeof(GearVertex)==32,"Gear files store engine vertices");
+    struct Header {char magic[4];uint32_t vertices,size,levels,reserved;} h{};
+    if(bytes.size()<sizeof(h))return false;
+    std::memcpy(&h,bytes.data(),sizeof(h));
+    if(std::memcmp(h.magic,"OKG1",4) || h.reserved || !h.vertices || h.vertices%3 || h.vertices>300000 ||
+        h.size<4 || h.size>4096 || (h.size&(h.size-1)))return false;
+    unsigned levels=1;
+    size_t chain=0;
+    for(unsigned n=h.size;;n/=2,++levels){chain+=size_t(n/4)*(n/4)*16;if(n==4)break;}
+    if(h.levels!=levels || bytes.size()!=sizeof(h)+h.vertices*sizeof(GearVertex)+2*chain)return false;
+    Mesh points(h.vertices);
+    std::memcpy(points.data(),bytes.data()+sizeof(h),points.size()*sizeof(GearVertex));
+    for(const auto& p:points) {
+        for(float x:{p.point.x,p.point.y,p.point.z,p.u,p.v,p.materialU,p.materialV})
+            if(!(std::abs(x)<4))return false;
+        const unsigned tag=p.color>>24;
+        if(tag>1 && tag!=247 && !gearTab(tag))return false;
+    }
+    const uint8_t* at=bytes.data()+sizeof(h)+points.size()*sizeof(GearVertex);
+    finish={};finish.size=h.size;
+    for(auto* side:{&finish.colour,&finish.surface})for(unsigned n=h.size;n>=4;n/=2) {
+        const size_t count=size_t(n/4)*(n/4)*16;
+        side->emplace_back(at,at+count);at+=count;
+    }
+    mesh=std::move(points);
+    return true;
+}
+unsigned loadGear(const std::wstring& directory,std::string& report) {
+    const struct {const wchar_t* file;const char* name;Shape shape;} files[]={
+        {L"book.okg","book",Shape::Book},{L"slate.okg","slate",Shape::Slate},
+        {L"cuff.okg","cuff",Shape::RightCuff},{L"pack.okg","pack",Shape::Pack},
+        {L"case.okg","case",Shape::Case}};
+    unsigned count=0;
+    for(const auto& f:files) {
+        std::ifstream in(directory+L"\\"+f.file,std::ios::binary|std::ios::ate);
+        const auto length=in?std::streamoff(in.tellg()):0;
+        std::vector<uint8_t> bytes;
+        if(length>0 && length<64<<20) {
+            bytes.resize(size_t(length));in.seekg(0);
+            in.read(reinterpret_cast<char*>(bytes.data()),length);
+        }
+        Mesh mesh;auto finish=std::make_shared<GearFinish>();
+        const bool valid=in && readGear(bytes,mesh,*finish);
+        report+=std::string(report.empty()?"":", ")+f.name+(valid?"="+std::to_string(mesh.size()/3)+" triangles":"=built-in shape");
+        if(!valid)continue;
+        ++count;
+        auto put=[&](Shape shape,Mesh points) {
+            auto& slot=asset(shape);
+            slot.mesh=std::move(points);slot.finish=finish;
+            slot.bounds=std::make_unique<GearBounds>(slot.mesh);
+        };
+        if(f.shape==Shape::RightCuff) {
+            // The left arm wears the reflection. Its art still reads forward.
+            Mesh left=mesh;
+            for(auto& v:left){v.point.x=-v.point.x;if(!v.color)v.u=1-v.u;}
+            for(size_t i=0;i<left.size();i+=3)std::swap(left[i+1],left[i+2]);
+            put(Shape::LeftCuff,std::move(left));
+        }
+        put(f.shape,std::move(mesh));
+    }
+    return count;
 }
 }

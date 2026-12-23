@@ -85,6 +85,31 @@ void XrHost::initialize(ID3D11Device* device, UINT width, UINT height, DXGI_FORM
         log("XR initialized: %ux%u per eye, format=%d",width_,height_,format_);
     } catch(...) { shutdown(); throw; }
 }
+bool XrHost::recommendedSize(UINT& width,UINT& height,UINT& maxWidth,UINT& maxHeight) {
+    const char* enabled[]={XR_KHR_D3D11_ENABLE_EXTENSION_NAME};
+    XrInstanceCreateInfo ci{XR_TYPE_INSTANCE_CREATE_INFO};
+    strcpy_s(ci.applicationInfo.applicationName,"OpenKenshiVR");
+    strcpy_s(ci.applicationInfo.engineName,"OpenKenshiVR");
+    ci.applicationInfo.apiVersion=XR_MAKE_VERSION(1,0,0);
+    ci.enabledExtensionCount=1;ci.enabledExtensionNames=enabled;
+    XrInstance instance{};
+    if(XR_FAILED(xrCreateInstance(&ci,&instance)))return false;
+    XrSystemGetInfo info{XR_TYPE_SYSTEM_GET_INFO};info.formFactor=XR_FORM_FACTOR_HEAD_MOUNTED_DISPLAY;
+    XrSystemId system{};uint32_t count=0;
+    XrViewConfigurationView views[2]{{XR_TYPE_VIEW_CONFIGURATION_VIEW},{XR_TYPE_VIEW_CONFIGURATION_VIEW}};
+    const bool found=XR_SUCCEEDED(xrGetSystem(instance,&info,&system)) &&
+        XR_SUCCEEDED(xrEnumerateViewConfigurationViews(instance,system,XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO,2,&count,views)) && count==2;
+    if(found) {
+        // Both layers share one image size, so take the larger wish and the
+        // smaller limit.
+        width=std::max(views[0].recommendedImageRectWidth,views[1].recommendedImageRectWidth);
+        height=std::max(views[0].recommendedImageRectHeight,views[1].recommendedImageRectHeight);
+        maxWidth=std::min(views[0].maxImageRectWidth,views[1].maxImageRectWidth);
+        maxHeight=std::min(views[0].maxImageRectHeight,views[1].maxImageRectHeight);
+    }
+    xrDestroyInstance(instance);
+    return found && width && height;
+}
 XrPath XrHost::path(const char* text) { XrPath result{}; check(xrStringToPath(instance_,text,&result),"xrStringToPath"); return result; }
 void XrHost::actions() {
     XrActionSetCreateInfo ci{XR_TYPE_ACTION_SET_CREATE_INFO};

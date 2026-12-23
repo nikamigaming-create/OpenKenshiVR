@@ -15,6 +15,16 @@ inline bool inside(const OkvrPackSection& section,int x,int y,int w,int h) {
         && x>=0 && y>=0 && w>0 && h>0 && w<=section.width && h<=section.height
         && x<=section.width-w && y<=section.height-h;
 }
+// A shop scrolls through one very tall grid. Cut it into shelves between rows
+// which no item crosses, so every item keeps its place on its own shelf.
+// Returns the row after the shelf which starts at first.
+enum {shelfRows=20};
+template<class Crosses> int shelfEnd(int first,int height,const Crosses& crosses) {
+    if(height-first<=shelfRows)return height;
+    for(int row=first+shelfRows;row>first;--row)if(!crosses(row))return row;
+    for(int row=first+shelfRows+1;row<height;++row)if(!crosses(row))return row;
+    return height;
+}
 enum Fit { Fits, Unchanged, Outside, WrongSlot, Occupied, Full, Unavailable, Stack, InHand };
 inline bool allowed(Fit fit){return fit==Fits || fit==Stack;}
 inline Fit check(const OkvrPackState& pack,unsigned index,unsigned destination,int x,int y) {

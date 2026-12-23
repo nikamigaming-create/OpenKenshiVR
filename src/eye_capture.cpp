@@ -111,7 +111,7 @@ void captureEyeImages(ID3D11DeviceContext* context,ID3D11Texture2D* eyes,
     const bool rgba=desc.Format==DXGI_FORMAT_R8G8B8A8_UNORM || desc.Format==DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
     const bool bgra=desc.Format==DXGI_FORMAT_B8G8R8A8_UNORM || desc.Format==DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;
     if((!rgba&&!bgra) || desc.ArraySize!=2 || desc.SampleDesc.Count!=1 || !desc.Width || !desc.Height ||
-       desc.Width>8192 || desc.Height>8192 || input.width!=desc.Width || input.height!=desc.Height) {
+       desc.Width>8192 || desc.Height>8192 || (!game.uiWidth && (input.width!=desc.Width || input.height!=desc.Height))) {
         log("Eye capture rejected unsupported texture format/extent");return;
     }
     Microsoft::WRL::ComPtr<ID3D11Device> device;context->GetDevice(&device);

@@ -152,9 +152,10 @@ void update(Copy& copy) {
 }
 void initializeRigGrip(void (*logger)(const char*)) {
     stopRigGrip();note=logger;char flag[8]={};
-    if(GetEnvironmentVariableA("OKVR_RIG_HAND_CURL",flag,sizeof(flag))!=1 || flag[0]!='1')return;
+    // Fingers follow the controller. Set to 0 to keep the authored open hand.
+    if(GetEnvironmentVariableA("OKVR_RIG_HAND_CURL",flag,sizeof(flag))==1 && flag[0]=='0')return;
     if(!resolve()){log("Native grip disabled: required public accessors unavailable");return;}
-    enabled=true;log("Native grip candidate enabled: source-derived digit branches; owned render streams; native visual acceptance required");
+    enabled=true;log("Native grip enabled: source-derived digit branches; owned render streams");
 }
 void registerRigGrip(uint64_t frame,Ogre::Entity* body,const RigGripHand hands[2]) {
     resetRigGripFrame();if(!enabled || !body)return;

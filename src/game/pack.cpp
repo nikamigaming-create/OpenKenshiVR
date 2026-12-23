@@ -36,18 +36,91 @@ void readDiffuse(OkvrPackItem& out,Item* item) {
 struct LivePack {
     InventorySection* sections[OKVR_PACK_SECTIONS];
     Item* items[OKVR_PACK_ITEMS];
+    int firstRow[OKVR_PACK_SECTIONS],rows[OKVR_PACK_SECTIONS];
     void append(OkvrPackState& state,InventorySection* native,bool bag) {
         if(!native)return;
         if(state.sectionCount==OKVR_PACK_SECTIONS || native->name.size()>=sizeof(state.sections[0].name)
             || !okvr_pack::insideSize(native->width,native->height)) {state.overflow=1;return;}
         for(unsigned i=0;i<state.sectionCount;++i)if(sections[i]==native)return;
-        sections[state.sectionCount]=native;
+        sections[state.sectionCount]=native;firstRow[state.sectionCount]=0;rows[state.sectionCount]=native->height;
         OkvrPackSection& part=state.sections[state.sectionCount++];
         memset(&part,0,sizeof(part));
         part.width=native->width;part.height=native->height;part.slot=native->limitedSlot;
         part.limit=native->itemsLimit;part.enabled=native->enabled;
         part.equipped=native->isAnEquippedItemSection;part.bag=bag;
         strcpy_s(part.name,native->name.c_str());
+    }
+    struct Crossing {
+        const Ogre::vector<InventorySection::SectionItem>::type* entries;
+        bool operator()(int row)const {
+            for(unsigned i=0;i<entries->size();++i)if((*entries)[i].y<row && (*entries)[i].y+(*entries)[i].h>row)return true;
+            return false;
+        }
+    };
+    void appendShelves(OkvrPackState& state,InventorySection* native) {
+        if(!native || native->isAnEquippedItemSection || native->height<=okvr_pack::shelfRows) {append(state,native,false);return;}
+        Crossing crosses;crosses.entries=&native->getItems();
+        for(int first=0;first<native->height;) {
+            const int end=okvr_pack::shelfEnd(first,native->height,crosses);
+            bool used=false;
+            for(unsigned i=0;i<crosses.entries->size();++i)
+                if((*crosses.entries)[i].y>=first && (*crosses.entries)[i].y<end)used=true;
+            if(used) {
+                if(state.sectionCount==OKVR_PACK_SECTIONS || !okvr_pack::insideSize(native->width,end-first)) {state.overflow=1;return;}
+                sections[state.sectionCount]=native;firstRow[state.sectionCount]=first;rows[state.sectionCount]=end-first;
+                OkvrPackSection& part=state.sections[state.sectionCount++];
+                memset(&part,0,sizeof(part));
+                part.width=native->width;part.height=end-first>okvr_pack::shelfRows?end-first:okvr_pack::shelfRows;
+                if(first+part.height>native->height)part.height=native->height-first;
+                part.slot=native->limitedSlot;part.enabled=native->enabled;
+                strcpy_s(part.name,"shelf");
+            }
+            first=end;
+        }
+        if(!state.sectionCount && !state.overflow) {
+            sections[0]=native;firstRow[0]=0;rows[0]=native->height;state.sectionCount=1;
+            memset(&state.sections[0],0,sizeof(state.sections[0]));
+            state.sections[0].width=native->width;state.sections[0].height=okvr_pack::shelfRows;state.sections[0].enabled=native->enabled;
+            strcpy_s(state.sections[0].name,"shelf");
+        }
+    }
+    bool put(OkvrPackState& state,unsigned section,const InventorySection::SectionItem& entry) {
+        Item* item=entry.item;
+        if(!item || state.itemCount>=OKVR_PACK_ITEMS || entry.w!=item->itemWidth || entry.h!=item->itemHeight
+            || !okvr_pack::inside(state.sections[section],entry.x,entry.y,entry.w,entry.h)) {state.overflow=1;return false;}
+        items[state.itemCount]=item;
+        OkvrPackItem& out=state.items[state.itemCount++];
+        memset(&out,0,sizeof(out));
+        out.key=keyOf(item->getHandle());out.section=section;
+        out.x=entry.x;out.y=entry.y;out.width=entry.w;out.height=entry.h;
+        out.quantity=item->quantity;out.slot=item->slotType;out.function=item->itemFunction;
+        strncpy_s(out.name,item->getName().c_str(),_TRUNCATE);
+        const std::string model=item->getModelName();
+        if(model.size()<sizeof(out.model))strcpy_s(out.model,model.c_str());
+        readDiffuse(out,item);
+        return true;
+    }
+    // Somebody else's goods can be lifted out, never rearranged in place.
+    void readStock(InventoryGUI* window,OkvrPackState& state) {
+        memset(&state,0,offsetof(OkvrPackState,items));
+        RootObject* holder=window?window->getCallbackObject():0;
+        if(!window || !holder || !window->isVisible() || !window->getInventory())return;
+        state.owner=keyOf(holder->getHandle());
+        for(auto it=window->inventorySections.begin();it!=window->inventorySections.end();++it)
+            if(it->second)appendShelves(state,window->getSection(it->first));
+        for(unsigned i=0;i<state.sectionCount;++i) {
+            const auto& entries=sections[i]->getItems();
+            for(unsigned j=0;j<entries.size();++j) {
+                InventorySection::SectionItem entry=entries[j];
+                entry.y-=firstRow[i];
+                // A shelf shows only what stands on it.
+                if(entry.y<0 || entry.y>=rows[i])continue;
+                if(!put(state,i,entry))return;
+                Item* item=entries[j].item;
+                if(!item->deathItem && !item->isLockedArmour() && sections[i]->enabled && item->quantity>0)
+                    state.items[state.itemCount-1].compatible=1u<<i;
+            }
+        }
     }
     void read(InventoryGUI* window,Character* owner,OkvrPackState& state) {
         memset(&state,0,offsetof(OkvrPackState,items));
@@ -70,19 +143,9 @@ struct LivePack {
             const auto& entries=sections[i]->getItems();
             for(unsigned j=0;j<entries.size();++j) {
                 const InventorySection::SectionItem& entry=entries[j];
+                if(!put(state,i,entry))return;
                 Item* item=entry.item;
-                if(!item || state.itemCount>=OKVR_PACK_ITEMS || entry.w!=item->itemWidth || entry.h!=item->itemHeight
-                    || !okvr_pack::inside(state.sections[i],entry.x,entry.y,entry.w,entry.h)) {state.overflow=1;return;}
-                items[state.itemCount]=item;
-                OkvrPackItem& out=state.items[state.itemCount++];
-                memset(&out,0,sizeof(out));
-                out.key=keyOf(item->getHandle());out.section=i;
-                out.x=entry.x;out.y=entry.y;out.width=entry.w;out.height=entry.h;
-                out.quantity=item->quantity;out.slot=item->slotType;out.function=item->itemFunction;
-                strncpy_s(out.name,item->getName().c_str(),_TRUNCATE);
-                const std::string model=item->getModelName();
-                if(model.size()<sizeof(out.model))strcpy_s(out.model,model.c_str());
-                readDiffuse(out,item);
+                OkvrPackItem& out=state.items[state.itemCount-1];
                 if(!state.sections[i].equipped && item->getGameData() && item->isStackable(sections[i])>item->quantity)
                     targets.insert(std::make_pair(item->getGameData(),state.itemCount-1));
                 if(item->deathItem || item->isLockedArmour() || !sections[i]->enabled || item->quantity<1)continue;
@@ -125,6 +188,91 @@ size_t packBytes(const OkvrPackState& state) {
 void snapshotPack(InventoryGUI* window,Character* owner,OkvrPackState& state) {
     LivePack live;
     live.read(window,owner,state);
+}
+size_t tradeBytes(const OkvrTradeState& state) {
+    return offsetof(OkvrTradeState,stock)+packBytes(state.stock);
+}
+InventoryGUI* tradePartner(InventoryGUI* mine) {
+    if(!mine || !mine->isVisible())return 0;
+    InventoryGUI* first=0;InventoryGUI* second=0;
+    mine->getTrader1Trader2(first,second);
+    InventoryGUI* other=second?second:first;
+    return other && other!=mine && other->isVisible() && other->getCallbackObject() &&
+        other->getCallbackObject()!=mine->getCallbackObject()?other:0;
+}
+namespace {
+// The same choice of price Kenshi makes when the money changes hands. Goods
+// which were just traded can be returned for what they cost.
+int priceOf(Item* item,bool player) {
+    Ogre::vector<StringPair>::type lines;
+    item->getBuyBackGUIInfo(lines);
+    return item->getValueSingle(player!=!lines.empty());
+}
+}
+void snapshotTrade(InventoryGUI* mine,InventoryGUI* theirs,const OkvrPackState& pack,OkvrTradeState& state) {
+    memset(&state,0,offsetof(OkvrTradeState,stock)+offsetof(OkvrPackState,items));
+    if(!mine || !theirs || !mine->getInventory() || !theirs->getInventory())return;
+    LivePack live;
+    live.readStock(theirs,state.stock);
+    if(!state.stock.sectionCount)return;
+    state.paid=theirs->isTradingForMoney(mine);
+    state.myMoney=mine->getInventory()->getMoney();state.theirMoney=theirs->getInventory()->getMoney();
+    strncpy_s(state.title,theirs->getCallbackObject()->getName().c_str(),_TRUNCATE);
+    state.offerRevision=pack.revision;
+    if(!state.paid)return;
+    for(unsigned i=0;i<state.stock.itemCount;++i)state.price[i]=priceOf(live.items[i],false);
+    for(unsigned i=0;i<pack.itemCount;++i) {
+        const OkvrObjectKey& k=pack.items[i].key;
+        const hand key(k.index,k.serial,itemType(k.type),k.container,k.containerSerial);
+        if(Item* item=key.getItem())state.offer[i]=priceOf(item,true);
+    }
+}
+unsigned tradeItem(InventoryGUI* mine,InventoryGUI* theirs,Character* owner,const OkvrPackState& pack,
+                   const OkvrTradeState& published,unsigned mode,const OkvrPackMove& move) {
+    typedef InventoryGUI::TradeResult Result;
+    const bool take=mode==OKVR_TRADE_TAKE;
+    if(!mine || !theirs || (!take && mode!=OKVR_TRADE_GIVE) || !owner || owner->isDead() || owner->isUnconcious())
+        return Result::ERROR_INVALID;
+    // Only what was seen in the hand may change owner. Look again first.
+    const OkvrPackState& seen=take?published.stock:pack;
+    static OkvrPackState current={};
+    LivePack live;
+    if(take)live.readStock(theirs,current);else live.read(mine,owner,current);
+    current.revision=seen.revision;
+    if(!move.revision || move.revision!=seen.revision || seen.overflow || move.index>=seen.itemCount ||
+        !okvr_pack::same(seen.items[move.index].key,move.item) || !seen.items[move.index].compatible ||
+        packBytes(current)!=packBytes(seen) || memcmp(&current,&seen,packBytes(seen)))return Result::ERROR_INVALID;
+    const OkvrPackItem& what=current.items[move.index];
+    Item* item=live.items[move.index];
+    InventorySection* section=live.sections[what.section];
+    InventoryGUI* from=take?theirs:mine;
+    if(!take && current.sections[what.section].bag) {
+        if(!mine->childInventory || !mine->childInventory->isVisible())mine->showBackpack(true);
+        from=mine->childInventory;
+        if(!from || !from->isVisible())return OKVR_TRADE_OPEN_BAG;
+    }
+    InventoryGUI* first=0;InventoryGUI* second=0;
+    from->getTrader1Trader2(first,second);
+    InventoryGUI* to=second?second:first;
+    if(!to || to==from)return Result::ERROR_INVALID;
+    const bool paid=from->isTradingForMoney(to);
+    // A fence asks for confirmation at the desktop mouse position, which has
+    // no meaning here. Such goods are sold from the full menu.
+    if(!take && paid && item->isStolen(true))return OKVR_TRADE_STOLEN;
+    const std::string name=section->name;
+    const int column=what.x,row=what.y+(take?live.firstRow[what.section]:0);
+    // One unit for money, exactly like a click. Free goods move as they are held.
+    const int units=paid?1:what.quantity;
+    int moved=0;
+    unsigned result=Result::OK;
+    while(moved<units) {
+        result=from->RClickAutoTrade(name,column,row,to,true,moved==0).value;
+        if(result==Result::NO_ROOM && first && first!=to) {to=first;result=from->RClickAutoTrade(name,column,row,to,true,true).value;}
+        if(result!=Result::OK)break;
+        ++moved;
+        if(moved<units && section->getItemAt(column,row)!=item)break;
+    }
+    return moved?unsigned(Result::OK):result;
 }
 bool movePackItem(InventoryGUI* window,Character* owner,const OkvrPackState& published,const OkvrPackMove& move) {
     if(!owner || owner->isDead() || owner->isUnconcious() ||

@@ -136,10 +136,10 @@ must not read D3D11 vertex buffers on its loader thread.
 `-RigHandGeometry` is a separate, default-off read-only diagnostic. Native
 readback now reports nonzero final hand bounds for the measured fixture through
 the buffer's virtual `readData` path. It does not create hand closure, and C++
-exception handling does not contain native ABI access faults. `-RigHandCurl`
-enables the separate experimental closure candidate. The human-male Iron Club
+exception handling does not contain native ABI access faults. Hand
+closure is on by default; `-RigHandCurl:$false` turns it off. The human-male Iron Club
 fixture passed paired-eye closure review through sampled head/arm motion,
-including reach clamping, and sheath/redraw. It stays off by default while broader
+including reach clamping, and sheath/redraw. Broader
 body, clothing, weapon and tracking-recovery acceptance remains pending.
 
 `setDirectMovement` receives dimensionless direction and stick gain. Native
@@ -170,7 +170,7 @@ installation. This does not verify the renderer-selection dialog in VR.
 Write `local/game-run/captures/capture-request.txt` to request a diagnostic pair.
 The capture runs after a successful `xrEndFrame` and writes
 `pid-P-frame-N-left.bmp`, `pid-P-frame-N-right.bmp`, a matching per-frame JSON,
-and `latest.json`. ABI 11 metadata joins the image, input and game frame IDs,
+and `latest.json`. ABI 12 metadata joins the image, input and game frame IDs,
 predicted XR display time, controller/eye poses, native wrist solve/clamp errors,
 weapon identity, tracking origins and loading/pause state. Physical gear adds
 the cuff fit, rendered surface kind, mesh vertex count and per-eye scene
@@ -187,13 +187,31 @@ The adapter's KenshiLib hooks remain resident for process lifetime. Stopping the
 plugin cancels queued UI input and disables observations. Do not unload or
 replace the native adapter in a running process.
 
-## Work needed before the requested video
+## VR gear models
+
+`python tools/build_gear.py` runs Blender on `tools/gear_blender.py` and writes
+`build/Release/gear/*.okg`. `stage-build.ps1` copies them beside the modules.
+It needs numpy and Pillow. Pass `--blender PATH` if Blender is not found.
+
+## Filming
+
+`run-game.ps1` provides the capture folder both of these need. The first also
+needs a test save. Neither runs in normal play.
+
+- Writing a number from 0.05 to 20 into `game-speed.txt` in the capture folder
+  changes the speed of time. Deleting the file restores it.
+- A program that creates the pipe `\\.\pipe\openkenshivr-eye` receives every
+  submitted left eye: a packed header (magic, width, height, channel order,
+  frame, clock) followed by the pixels. See `src/eye_stream.cpp`.
+
+Slow time, keep the nearest real frame for each output frame, and the film
+plays smoothly without invented frames. It is not evidence of frame rate.
+
+## Work still needed
 
 Complete final-eye verification of the implemented render, rig, movement, attack
 and GUI paths. Eye-dependent deferred reconstruction and lighting, every installed
 weapon family, turret interactions and physical controller alignment remain open.
-Correct runtime crashes and visual defects before recording the feature video.
 
-Keep game, simulator and headset acceptance separate. Retain both submitted eyes
-for stereo verification, then edit one eye into the requested feature video after
-the feature matrix passes. A synthetic scene video would not fulfill that request.
+Keep game, simulator and headset acceptance separate. A one-eye film cannot
+prove stereo, comfort or frame rate.

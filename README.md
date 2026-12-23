@@ -14,7 +14,7 @@ It is **experimental and not yet verified as a playable mod**. The development b
 
 Requires Visual Studio 2022 C++ Build Tools, a Windows SDK, CMake 3.24+, Git, and internet access for pinned source dependencies.
 
-Python 3.9+ is required for source auditing and packaging. The [GitHub workflow](.github/workflows/source.yml) runs these checks and the modern Windows build after publication; it has not run on a hosted repository yet.
+Python 3.9+ is required for source auditing and packaging. The [GitHub workflow](.github/workflows/source.yml) runs these checks and the modern Windows build on every push.
 
 ```powershell
 .\scripts\build.ps1
@@ -76,14 +76,19 @@ has live vitals, controls for either cuff and a way to recall the workspace.
 The simulator checks used disposable player characters. Physical headset
 comfort, all equipment combinations and native menu coverage remain open.
 
+Trading opens a case between you and the trader, and conversations and orders
+appear on a slate. All five pieces are original Blender models. In VR the mod
+also switches Kenshi to its cascaded shadows, because the default method shows
+hard edges in a headset's wide view; see `cascade_shadows` in the configuration.
+
 The vanilla human fixture renders both tracked arms and an Iron Club at its
 native hand socket. Draw, sheath and redraw have
 been observed in final-eye captures. Metadata from the owned stock male/female
 skeletons confirms no articulated finger chains. An experimental closure
-candidate derives digit branches from the native mesh. With `-RigHandCurl`, the
+candidate derives digit branches from the native mesh. The
 human-male Iron Club fixture retained curled fingers and palm contact in both
 eyes through sampled head and arm motion, including reach clamping, and reopened
-when sheathed. It remains off by default; other bodies, proportions, clothing,
+when sheathed. It is on by default; other bodies, proportions, clothing,
 weapon families and tracking-loss recovery have not passed that review.
 The camera now derives a landmark from the
 native character's morphed eyelid region when its topology and Head skin weights
@@ -97,7 +102,7 @@ The native GUI consumer runs after MyGUI's frame event, gated until title-screen
 
 The isolated launcher supports a private copy of a save whose name starts with `okvr-test-`. It requests that save after menu initialization without desktop input. See [development setup](docs/development.md). Its opt-in capture directory accepts `capture-request.txt` and writes both final eyes plus submission metadata. Diagnostic captures perform CPU readback and must not be used for performance claims.
 
-`scripts/package-source.ps1` audits the tracked source and reachable history, then creates an archive from the exact committed Git blobs with per-file hashes. The ZIP is checked against that commit. Dependencies, game assets, supplied binaries, build outputs and private evidence are excluded. The repository is currently local; public publication and the full feature video remain pending.
+`scripts/package-source.ps1` audits the tracked source and reachable history, then creates an archive from the exact committed Git blobs with per-file hashes. The ZIP is checked against that commit. Dependencies, game assets, supplied binaries, build outputs and private evidence are excluded.
 
 The [experimental candidate workflow](docs/experimental-install.md) separately
 builds a clean-revision receipt and produces the project DLL pair with matching

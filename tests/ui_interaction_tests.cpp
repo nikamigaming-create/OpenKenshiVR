@@ -2,7 +2,9 @@
 #include "okvr/ui_interaction.hpp"
 #include "okvr/ui_space.hpp"
 #include "../src/game/ui_input.hpp"
+#include <cstring>
 #include <iostream>
+#include <memory>
 #include <limits>
 #include <stdexcept>
 using namespace okvr;
@@ -215,6 +217,17 @@ void cuffFitAndControls() {
             "A missing section reused stale skin measurements");
     }
 }
+void armedReach() {
+    // A backswing squeezes at the shoulder and crosses the chest. With a
+    // weapon out that hand must not fetch gear; the free hand still can.
+    const Vec3 places[2]={{.2f,1.55f,.08f},{.03f,1.36f,-.06f}};
+    for(unsigned armed=0;armed<2;++armed)for(unsigned i=0;i<2;++i)for(const Vec3& at:places) {
+        GearFixture f;f.game.weaponPresent=armed;auto& arm=f.input.hands[i];
+        assign(arm.grip,{{i?at.x:-at.x,at.y,at.z},{}});arm.squeeze=1;f.tick();
+        const bool opened=f.space.pulse || f.input.wristAction==OKVR_PACK;
+        require(opened==!(armed && i),"A drawn weapon changed which hand can reach for gear");
+    }
+}
 void portableGear() {
     for(unsigned i=0;i<2;++i) {
         GearFixture f;auto& arm=f.input.hands[i];const float sign=i?1.f:-1.f;
@@ -303,9 +316,9 @@ void portableGear() {
         require(!f.input.uiEventCount,"Book ink received a native mouse event");
     };
     press(.12f,.89f);
-    require(book.art.page==3,"Back from the first spread should reach the rig page");
-    for(unsigned tab=0;tab<4;++tab) {
-        press(.105f+tab*.109f,-.085f);
+    require(book.art.page==HelpPage,"Back from the first spread should reach the last page");
+    for(unsigned tab=0;tab<bookPages;++tab) {
+        press(.095f+tab*.162f,-.052f);
         require(book.art.page==tab,"Physical index tab chose the wrong spread");
     }
     assign(left.aim,compose(book.surface.pose,{{-.18f,-.08f,.25f},{}}));
@@ -314,11 +327,13 @@ void portableGear() {
     const Pose before=book.surface.pose;
     left.grip.position[0]+=.045f;f.tick();
     requirePose(book.surface.pose,{before.position+Vec3{.045f,0,0},before.orientation},"The journal slipped");
-    press(.105f,-.085f);
+    press(.095f,-.052f);
     require(!book.art.page && f.space.manipulating(),"Could not turn pages with the free hand");
     left.squeeze=0;f.tick();
     press(.12f,.89f);
-    require(book.art.page==3 && !f.space.manipulating(),"Releasing a held journal lost the page");
+    require(book.art.page==HelpPage && !f.space.manipulating(),"Releasing a held journal lost the page");
+    press(.12f,.89f);
+    require(book.art.page==RigPage,"The rig spread precedes the help spread");
     press(.25f,.26f);require(book.art.arms==2,"Left and right cuff switches are coupled");
     press(.25f,.45f);require(!book.art.arms,"The right cuff could not be stowed");
     press(.25f,.65f);require(book.carried,"Book carry did not latch");
@@ -577,6 +592,300 @@ void inactiveHandRecovery() {
             "A trigger, primary or select after tracked neutral recovery must click on the same takeover frame");
     }
 }
+void slateAndJournal() {
+    GearFixture f;auto& right=f.input.hands[1];
+    auto sheet=std::make_unique<OkvrSlateState>();
+    auto roster=std::make_unique<OkvrRosterState>();
+    f.game.slate=sheet.get();f.game.roster=roster.get();
+    auto press=[&](UiSpace::Panel& panel,int x,int y) {
+        const auto& s=panel.surface;
+        const bool slate=s.shape==Shape::Slate;
+        const float u=(x+.5f)/uiWidth(s)-.5f,v=.5f-(y+.5f)/uiHeight(s);
+        // The sheet sits inside its frame; the open journal is all page.
+        const Vec3 at=slate?Vec3{u*.94f*s.widthMeters,v*.652f*s.widthMeters,.35f}:Vec3{u*s.widthMeters,v*s.heightMeters,.35f};
+        right.trigger=0;assign(right.aim,compose(s.pose,{at,{}}));f.tick();
+        right.trigger=1;f.tick();
+        const OkvrFrameInput sent=f.input;
+        right.trigger=0;f.tick();
+        require(!f.input.slateLine && !f.input.slateDismiss && !f.input.selectValid && !f.input.speedRequest,"A press was sent twice");
+        require(!sent.uiEventCount,"Handheld art must never inject a desktop mouse event");
+        return sent;
+    };
+    okvr_game::UiShortcutContext native;native.available=native.world=true;
+    // Every layout keeps separate targets of a usable size on the page.
+    for(unsigned mode=1;mode<=2;++mode)for(unsigned n=0;n<=OKVR_SLATE_LINES;++n) {
+        SlateLayout layout;layout.state.mode=mode;layout.state.lineCount=n;
+        for(unsigned i=0;i<n;++i) {
+            const auto a=layout.line(i);
+            require(a.x>=0 && a.y>=0 && a.x+a.w<=slateWidth && a.y+a.h<=slateHeight && a.w>=600 && a.h>=54,"Slate line left the sheet or became too thin to aim at");
+            require(layout.hit(a.x+a.w/2,a.y+a.h/2)==i+1,"Slate line and its target disagree");
+            const auto body=layout.body(),close=layout.close();
+            require(!body.contains(a.x,a.y) && !close.contains(a.x+a.w-1,a.y),"Slate line covers other content");
+            for(unsigned j=0;j<i;++j) {
+                const auto b=layout.line(j);
+                require(a.x>=b.x+b.w || b.x>=a.x+a.w || a.y>=b.y+b.h || b.y>=a.y+a.h,"Slate lines overlap");
+            }
+        }
+        require(!layout.line(n).w,"A missing line has a target");
+    }
+    // A conversation replaces the wrists, and the old window is not drawn.
+    sheet->revision=7;sheet->mode=OKVR_SLATE_TALK;sheet->lineCount=3;
+    f.game.uiDialogue=1;f.game.uiSurfaceCount=2;
+    f.game.uiSurfaces[0]={60,OKVR_SURFACE_REPLACED,10,10,400,300};
+    f.game.uiSurfaces[1]={OKVR_SLATE_ID,OKVR_SURFACE_SLATE};
+    f.tick();f.tick();
+    require(!f.space.panels.count(60) && f.space.panels.count(OKVR_SLATE_ID),"The native window was drawn beside its replacement");
+    auto* panel=&f.space.panels.at(OKVR_SLATE_ID);
+    require(panel->surface.shape==Shape::Slate && uiSurfaceValid(panel->surface) && panel->custom(),"The slate did not appear");
+    native.dialogue=true;
+    for(unsigned i=0;i<3;++i) {
+        const auto box=panel->sheet->line(i);
+        const auto sent=press(*panel,box.x+box.w/2,box.y+box.h/2);
+        require(sent.slateLine==i+1 && sent.slateRevision==7 && !sent.slateDismiss,"The chosen answer is not the one touched");
+        require(okvr_game::handheldRequestAllowed(sent,native,OKVR_SLATE_ID),"A genuine answer was refused");
+        require(!okvr_game::handheldRequestAllowed(sent,native,OKVR_BOOK_ID),"An answer reached another object");
+        auto bad=sent;bad.hands[1].trigger=0;
+        require(!okvr_game::handheldRequestAllowed(bad,native,OKVR_SLATE_ID),"An answer needs a live trigger");
+        native.modal=true;require(!okvr_game::handheldRequestAllowed(sent,native,OKVR_SLATE_ID),"A modal must veto the slate");native.modal=false;
+    }
+    require(!press(*panel,700,250).slateLine,"The spoken text is not a button");
+    // Words float over the speaker, face the listener, and never catch a ray.
+    f.game.uiSurfaces[2]={61,OKVR_SURFACE_SPEECH,600,400,300,60};f.game.uiSurfaceCount=3;
+    f.game.uiSurfaces[2].anchor[0]=100+8*1.f;f.game.uiSurfaces[2].anchor[1]=200+8*2.f;f.game.uiSurfaces[2].anchor[2]=300-8*3.f;
+    f.tick();f.tick();
+    {
+        const auto& words=f.space.panels.at(61).surface;
+        const Vec3 toward=rotate(words.pose.orientation,{0,0,1}),way=uiPose(f.input.head).position-words.pose.position;
+        require(near({words.pose.position.x,0,words.pose.position.z},{1,0,-3}) && words.pose.position.y>2,"Speech is not above its speaker");
+        require(uiDot(toward,way)>.99f*std::sqrt(uiDot(way,way)),"Speech does not face the listener");
+        assign(right.aim,compose(words.pose,{{0,0,.3f},{}}));f.tick();f.tick();
+        require(f.space.panels.at(61).surface.visible && !f.input.uiInteractionActive,"Speech must not catch the pointer");
+    }
+    f.game.uiSurfaceCount=2;f.tick();
+    // Taking hold of the slate must not drop it for want of a journal.
+    assign(right.grip,panel->surface.pose);
+    const Pose held=compose(panel->surface.pose,{{0,0,.3f},{}});
+    assign(right.aim,held);assign(right.grip,held);f.tick();right.squeeze=1;f.tick();
+    require(f.space.manipulating(),"The slate cannot be gripped");
+    const Pose before=panel->surface.pose;right.grip.position[1]+=.05f;f.tick();
+    require(f.space.manipulating() && std::abs(panel->surface.pose.position.y-before.position.y-.05f)<.002f,"A held slate did not follow the hand");
+    right.squeeze=0;f.tick();
+    // Orders on the same object, with a way to put it down.
+    assign(right.aim,compose(panel->surface.pose,{{0,0,.35f},{}}));right.primary=1;f.tick();
+    require(f.input.uiResting && f.input.uiInteractionActive && !f.input.uiEventCount,"A hand resting on gear must keep its menu button");
+    right.primary=0;right.trigger=1;f.tick();
+    require(!f.input.uiResting,"A press is not resting");
+    right.trigger=0;f.tick();
+    ++sheet->revision;sheet->mode=OKVR_SLATE_ORDERS;sheet->lineCount=11;f.game.uiDialogue=0;f.game.uiContext=1;f.tick();
+    panel=&f.space.panels.at(OKVR_SLATE_ID);
+    const auto last=panel->sheet->line(10);
+    require(press(*panel,last.x+20,last.y+20).slateLine==11,"The second column of orders is dead");
+    const auto close=panel->sheet->close();
+    const auto away=press(*panel,close.x+30,close.y+30);
+    require(away.slateDismiss && !away.slateLine && away.slateRevision==8,"PUT AWAY must only dismiss");
+    sheet->mode=OKVR_SLATE_NONE;f.tick();
+    require(!f.space.panels.count(OKVR_SLATE_ID),"An empty slate stayed in the world");
+
+    // The journal: Y opens the skills, squad rows name exact characters.
+    GearFixture g;auto& pointer=g.input.hands[1];
+    g.game.roster=roster.get();
+    roster->revision=3;roster->owner=g.game.characterKey;roster->skillCount=28;roster->memberCount=14;
+    for(unsigned i=0;i<14;++i)roster->members[i].key={1,0,0,100+i,200+i};
+    roster->members[2].key=g.game.characterKey;
+    g.tick();g.input.hands[0].secondary=1;g.tick();g.tick();
+    require(g.space.panels.count(OKVR_BOOK_ID) && g.space.panels.at(OKVR_BOOK_ID).art.page==SkillPage,"Y did not open the skills");
+    g.input.hands[0].secondary=0;g.tick();
+    auto touch=[&](int x,int y) {
+        auto& s=g.space.panels.at(OKVR_BOOK_ID).surface;
+        pointer.trigger=0;
+        assign(pointer.aim,compose(s.pose,{{((x+.5f)/bookWidth-.5f)*s.widthMeters,(.5f-(y+.5f)/bookHeight)*s.heightMeters,.35f},{}}));
+        g.tick();pointer.trigger=1;g.tick();
+        const OkvrFrameInput sent=g.input;
+        pointer.trigger=0;g.tick();return sent;
+    };
+    touch(1200,850);
+    require(g.space.panels.at(OKVR_BOOK_ID).art.page==SquadPage,"Next did not reach the squad");
+    // The native sheet and strip remain reachable from the footer only.
+    g.game.uiSurfaces[3]={70,OKVR_SURFACE_HUD,0,600,1280,120};g.game.uiSurfaceCount=4;g.tick();
+    require(!g.space.panels.count(70),"The desktop strip opened by itself");
+    touch(860,850);g.tick();
+    require(g.space.panels.count(70) && !g.space.panels.at(70).custom(),"The footer did not open the desktop strip");
+    touch(860,850);g.tick();
+    require(!g.space.panels.count(70),"The footer did not close the desktop strip");
+    native=okvr_game::UiShortcutContext();native.available=native.world=true;
+    const auto stats=touch(560,850);
+    require(stats.wristAction==OKVR_STATS && okvr_game::wristCommandAllowed(stats,native,g.game.characterKey,false),"The footer lost the native stats sheet");
+    const auto row=memberBox(7);
+    auto pick=touch(row.x+90,row.y+40);
+    native=okvr_game::UiShortcutContext();native.available=native.world=true;
+    require(pick.selectValid && okvr_pack::same(pick.selectMember,roster->members[7].key) &&
+        okvr_game::handheldRequestAllowed(pick,native,OKVR_BOOK_ID),"The squad row chose somebody else");
+    native.dialogue=true;require(!okvr_game::handheldRequestAllowed(pick,native,OKVR_BOOK_ID),"The journal acted during a conversation");
+    touch(560,70);
+    const auto second=memberBox(1),missing=memberBox(2);
+    pick=touch(second.x+90,second.y+40);
+    require(pick.selectValid && okvr_pack::same(pick.selectMember,roster->members[13].key),"The second squad page is misnumbered");
+    require(!touch(missing.x+90,missing.y+40).selectValid,"An empty squad row was selectable");
+    touch(1200,850);
+    const unsigned speeds[]={0,1,2,5};
+    for(unsigned i=1;i<4;++i)require(touch(timeBox(i).x+90,timeBox(i).y+40).speedRequest==speeds[i],"Time control sent the wrong pace");
+    g.input.hands[0].secondary=1;g.tick();g.tick();g.input.hands[0].secondary=0;g.tick();
+    require(g.space.panels.at(OKVR_BOOK_ID).art.page==SkillPage,"Y should turn an open journal to the skills");
+    g.input.hands[0].secondary=1;g.tick();g.tick();
+    require(!g.space.panels.count(OKVR_BOOK_ID),"Y on the skills should put the journal away");
+}
+void trading() {
+    GearFixture f;auto& right=f.input.hands[1];
+    auto pack=std::make_unique<OkvrPackState>();auto trade=std::make_unique<OkvrTradeState>();
+    f.game.pack=pack.get();f.game.trade=trade.get();
+    pack->revision=5;pack->owner=f.game.characterKey;pack->sectionCount=1;pack->itemCount=1;
+    pack->sections[0]={8,10,7,0,1,0,0,"main"};
+    pack->items[0]={{2,0,0,8,7},0,1,1,1,2,2,1,6,0,"Bread"};
+    auto& stock=trade->stock;
+    stock.revision=11;stock.owner={1,0,0,77,3};stock.sectionCount=1;stock.itemCount=1;
+    stock.sections[0]={10,14,0,0,1,0,0,"stock"};
+    stock.items[0]={{2,0,0,30,4},0,1,2,3,3,2,4,6,0,"Sake"};
+    trade->paid=1;trade->myMoney=1200;trade->theirMoney=9000;trade->price[0]=140;trade->offer[0]=30;trade->offerRevision=5;
+    strcpy_s(trade->title,"Barman");
+    f.game.uiSurfaces[3]={40,OKVR_SURFACE_PACK,10,20,500,400};
+    f.game.uiSurfaces[4]={41,OKVR_SURFACE_TRADE,520,20,500,400};f.game.uiSurfaceCount=5;
+    f.tick();f.tick();
+    auto& mine=f.space.panels.at(40);auto& theirs=f.space.panels.at(41);
+    require(theirs.physical && theirs.surface.shape==Shape::Case && theirs.surface.captureId==OKVR_TRADE_ID &&
+        mine.surface.captureId==OKVR_PACK_ID && theirs.layout->stock && !mine.layout->stock,"A trade needs two different containers");
+    const Vec3 eye=uiPose(f.input.head).position;
+    for(auto* p:{&mine,&theirs}) {
+        const Vec3 way=eye-p->surface.pose.position,out=rotate(p->surface.pose.orientation,{0,0,1});
+        require(uiDot(way,out)>.9f*std::sqrt(uiDot(way,way)),"An open container is not turned to its reader");
+    }
+    const Vec3 apart=mine.surface.pose.position-theirs.surface.pose.position;
+    require(mine.surface.pose.position.x<theirs.surface.pose.position.x &&
+        std::sqrt(uiDot(apart,apart))>.98f*mine.surface.widthMeters,"The containers stand in each other");
+    require(mine.art.trade && mine.art.trade==theirs.art.trade && theirs.art.trade->price[0]==140,"The bill of sale is missing");
+    auto aim=[&](UiSpace::Panel& p,float x,float y) {
+        const auto& bay=p.layout->bays.front();
+        const Vec3 at=packPoint(bay.bounds.x+x*bay.pitch,bay.bounds.y+y*bay.pitch,0);
+        const auto& s=p.surface;
+        assign(right.aim,compose(s.pose,{{at.x*s.widthMeters,at.y*s.heightMeters,.35f},{}}));
+        assign(right.grip,uiPose(right.aim));f.tick();
+    };
+    okvr_game::UiShortcutContext native;native.available=native.world=true;
+    aim(theirs,2.5f,4);
+    require(theirs.art.item==0,"The merchant's goods cannot be aimed at");
+    right.trigger=1;f.tick();f.tick();
+    require(f.space.loose.visible && f.space.manipulating() && !f.input.uiEventCount,"Merchant's goods did not lift");
+    // Letting go over the same case only puts them back.
+    aim(theirs,6,10);right.trigger=0;f.tick();
+    require(!f.input.tradeMode && !f.input.packMove.revision && !f.space.loose.visible,"Goods were sorted inside somebody else's case");
+    aim(theirs,2.5f,4);right.trigger=1;f.tick();f.tick();aim(mine,5,5);
+    require(mine.art.receiving && f.space.loose.visible && mine.surface.preview.mode==2 && !f.input.tradeMode,"The pack does not offer to receive");
+    right.trigger=0;f.tick();
+    auto sent=f.input;
+    require(sent.tradeMode==OKVR_TRADE_TAKE && sent.tradeMove.revision==11 && okvr_pack::same(sent.tradeMove.item,stock.items[0].key) &&
+        !sent.packMove.revision && sent.uiTargetId==41 && !sent.uiEventCount,"Buying did not name exactly what was held");
+    require(okvr_game::packReleaseAllowed(sent,native),"A genuine purchase was refused");
+    auto bad=sent;bad.packMove.revision=5;require(!okvr_game::packReleaseAllowed(bad,native),"One release asked for two moves");
+    bad=sent;bad.hands[1].trigger=1;require(!okvr_game::packReleaseAllowed(bad,native),"A held trigger bought something");
+    f.tick();require(!f.input.tradeMode && !f.input.tradeMove.revision,"A purchase was repeated");
+    aim(mine,2,2);right.trigger=1;f.tick();f.tick();aim(theirs,6,10);
+    require(theirs.art.receiving && theirs.art.lot.price==30 && theirs.art.lot.name=="Bread","The case does not offer to receive");
+    right.trigger=0;f.tick();
+    require(f.input.tradeMode==OKVR_TRADE_GIVE && f.input.tradeMove.revision==5 && f.input.uiTargetId==40,"Selling did not name exactly what was held");
+    f.tick();
+    // Any change of stock ends the gesture before it can buy something else.
+    aim(theirs,2.5f,4);right.trigger=1;f.tick();f.tick();++stock.revision;aim(mine,5,5);right.trigger=0;f.tick();
+    require(!f.input.tradeMode,"A purchase survived a change of stock");
+    // Into thin air is a return.
+    f.tick();aim(theirs,2.5f,4);right.trigger=1;f.tick();f.tick();
+    assign(right.aim,{{0,1.6f,0},{0,1,0,0}});f.tick();right.trigger=0;f.tick();
+    require(!f.input.tradeMode && !f.input.packMove.revision,"Goods dropped in the air changed owner");
+    // The close tab reaches the game as its own request.
+    {
+        const Vec3 at=packPoint(1455,48,0);const auto& s=theirs.surface;
+        assign(right.aim,compose(s.pose,{{at.x*s.widthMeters,at.y*s.heightMeters,.35f},{}}));f.tick();right.trigger=1;f.tick();
+        require(f.input.tradeMode==OKVR_TRADE_CLOSE && okvr_game::handheldRequestAllowed(f.input,native,OKVR_TRADE_ID),"The case cannot be closed");
+        right.trigger=0;f.tick();
+    }
+    // Long shop stock is cut where nothing is cut in half.
+    {
+        struct Tall {int y,h;} goods[]={{0,4},{4,3},{16,6},{19,2},{40,22},{70,5}};
+        auto crosses=[&](int row){for(auto g:goods)if(g.y<row && g.y+g.h>row)return true;return false;};
+        int first=0,pages=0;
+        while(first<87) {
+            const int end=okvr_pack::shelfEnd(first,87,crosses);
+            require(end>first && end<=87 && (end==87 || !crosses(end)),"A shelf was cut through an item");
+            first=end;++pages;
+        }
+        require(pages==6 && okvr_pack::shelfEnd(0,20,crosses)==20,"Shelves were cut in the wrong number");
+    }
+    stock.sectionCount=3;stock.sections[1]=stock.sections[2]=stock.sections[0];++stock.revision;f.tick();
+    require(theirs.layout->pages==3 && theirs.layout->bays.size()==1 && theirs.layout->bays[0].section==0,"Shelves do not have a page each");
+    {
+        const Vec3 at=packPoint(500,1000,0);const auto& s=theirs.surface;
+        assign(right.aim,compose(s.pose,{{at.x*s.widthMeters,at.y*s.heightMeters,.35f},{}}));f.tick();right.trigger=1;f.tick();right.trigger=0;f.tick();f.tick();
+        require(theirs.layout->page==1 && theirs.layout->bays[0].section==1 && mine.layout->page==0,"The next shelf did not come up");
+    }
+    trade->stock.sectionCount=0;++stock.revision;f.tick();
+    require(!f.space.panels.count(41) && f.space.panels.count(40),"A finished trade left its case behind");
+}
+// Whatever is opened next stands beside what is already open.
+void seats() {
+    auto pack=std::make_unique<OkvrPackState>();
+    pack->revision=5;pack->sectionCount=1;pack->sections[0]={8,10,7,0,1,0,0,"main"};
+    for(int order=0;order<2;++order) {
+        GearFixture f;pack->owner=f.game.characterKey;f.game.pack=pack.get();
+        auto openBook=[&]{f.input.hands[0].secondary=1;f.tick();f.input.hands[0].secondary=0;f.tick();f.tick();};
+        auto openPack=[&]{f.game.uiSurfaces[f.game.uiSurfaceCount++]={40,OKVR_SURFACE_PACK,10,20,500,400};f.tick();f.tick();};
+        if(order){openPack();openBook();}else{openBook();openPack();}
+        require(f.space.panels.count(OKVR_BOOK_ID) && f.space.panels.count(40),"Journal and pack should both be open");
+        const auto& book=f.space.panels.at(OKVR_BOOK_ID).surface;const auto& bag=f.space.panels.at(40).surface;
+        const Vec3 apart=bag.pose.position-book.pose.position;
+        require(book.pose.position.x<bag.pose.position.x && std::sqrt(uiDot(apart,apart))>(book.widthMeters+bag.widthMeters)*.5f,
+            "Journal and pack stand in each other");
+    }
+    GearFixture f;f.input.hands[0].secondary=1;f.tick();f.input.hands[0].secondary=0;f.tick();f.tick();
+    f.game.uiSurfaces[f.game.uiSurfaceCount++]={60,OKVR_SURFACE_WINDOW,100,60,640,400};f.tick();f.tick();
+    const auto& book=f.space.panels.at(OKVR_BOOK_ID).surface;const auto& window=f.space.panels.at(60).surface;
+    const Vec3 apart=window.pose.position-book.pose.position;
+    require(std::sqrt(uiDot(apart,apart))>(book.widthMeters+window.widthMeters)*.5f,"A full window hides behind the journal");
+}
+void gearFiles() {
+    // A minimal valid file, then every way a damaged one can lie.
+    Mesh mesh;GearFinish finish;
+    std::vector<uint8_t> file(20+3*sizeof(GearVertex)+2*(4*16+16));
+    const uint32_t header[]={0x31474b4fu,3,8,2,0};
+    std::memcpy(file.data(),header,sizeof(header));
+    GearVertex v[3]{};v[1].point={.5f,0,0};v[2].point={0,.5f,0};
+    for(auto& p:v)p.color=247u<<24;
+    std::memcpy(file.data()+20,v,sizeof(v));
+    require(readGear(file,mesh,finish) && mesh.size()==3 && finish.colour.size()==2 && finish.surface[1].size()==16,"A valid gear file was refused");
+    auto reject=[&](size_t offset,uint32_t value,const char* why) {
+        auto bad=file;std::memcpy(bad.data()+offset,&value,4);
+        require(!readGear(bad,mesh,finish) && mesh.size()==3,why);
+    };
+    reject(0,0x32474b4fu,"Unknown gear version");reject(4,4,"Partial triangle");reject(4,0xffffffffu,"Vertex count overflow");
+    reject(8,9,"Texture size not a power of two");reject(12,1,"Missing mip level");reject(16,1,"Reserved field");
+    reject(20,0x7fc00000u,"Non-finite vertex");reject(40,99u<<24,"Unknown material");
+    for(size_t n=0;n<file.size();n+=7)require(!readGear({file.begin(),file.begin()+n},mesh,finish),"Truncated gear file accepted");
+    // The warped boxes may only skip triangles the ray cannot reach.
+    for(Shape shape:{Shape::LeftCuff,Shape::RightCuff}) {
+        const Mesh copy=gearMesh(shape);const GearBounds bounds(copy);
+        CuffTaper taper;taper.center={.92f,.05f,1.08f};taper.slope={.1f,-.03f,-.12f};
+        unsigned hits=0;
+        for(int i=0;i<600;++i) {
+            const float a=i*.37f,b=i*.011f-3;
+            const Vec3 from{.9f*std::sin(b),1.1f*std::sin(a),1.1f*std::cos(a)};
+            const Vec3 to{.4f*std::sin(i*.71f),.15f*std::cos(i*1.3f),.15f*std::sin(i*.9f)};
+            Vec3 d=to-from;const float n=std::sqrt(uiDot(d,d));d=d*(1/n);
+            float u1=0,v1=0,u2=0,v2=0;
+            const float slow=gearRay(shape,from,d,1,1/2.25f,u1,v1,taper,true,nullptr,&copy);
+            const float fast=gearRay(shape,from,d,1,1/2.25f,u2,v2,taper,true,nullptr,&copy,&bounds);
+            require(slow==fast && u1==u2 && v1==v2,"Cuff bounds changed a controller hit");
+            hits+=slow>0;
+        }
+        require(hits>200,"Cuff bounds fixture missed the arm");
+    }
+}
 void wristInspection() {
     UiSpace space;OkvrGameState game{};OkvrFrameInput input{};
     auto setup=[&]() {
@@ -613,16 +922,16 @@ void wristInspection() {
         input.hands[1].trigger=0;space.input(input,.011f);
         input.hands[1].trigger=1;space.input(input,.011f);
         require(!input.uiEventCount && input.uiInteractionActive,"Commands must not inject MyGUI events");
-        if(i<3) {
+        if(i==0 || i==2) {
             require(input.wristAction==unsigned(i+1) && okvr_game::wristCommandAllowed(input,native,game.characterKey,false),"Ray must issue the matching command");
             auto other=game.characterKey;++other.serial;
             require(!okvr_game::wristCommandAllowed(input,native,other,false) && !okvr_game::wristCommandAllowed(input,native,game.characterKey,true),"Reject stale owner or stale open state");
             native.modal=true;require(!okvr_game::wristCommandAllowed(input,native,game.characterKey,false),"Modal must veto wrist presses");native.modal=false;
         }
+        else require(!input.wristAction,"The dials open the journal, not a native window");
         space.input(input,.011f);require(!input.wristAction && !input.uiEventCount,"Held trigger cannot repeat");
         space.syncInteraction(game,input);publishRawWrist(space,game,input);
-        require(space.panels.count(18)==size_t(i==3),"HUD must open once and close on next press");
-        if(i==3)require(!space.panels.at(18).wrist,"Desktop controls must open off the arm");
+        require(!space.panels.count(18),"The desktop strip must stay out of sight");
         require(!wristHit(keyLeft(k)+keyWidth,620) && !wristHit(keyLeft(k),470),"Gaps and stitching must be inert");
     }
     setup();const auto mount=space.panels.at(17).surface.pose;
@@ -693,8 +1002,12 @@ int main() {
         angledPacking();
         handPacking();
         packingAcrossFlaps();
-        portableGear();
+        armedReach();portableGear();
         inactiveHandRecovery();
+        slateAndJournal();
+        trading();
+        seats();
+        gearFiles();
         wristInspection();
         const Pose presented{{0,-.2f,-.45f},{}};
         require(wristInView({},presented,false),"A presented wrist must be readable");
@@ -906,6 +1219,14 @@ int main() {
             require(!hip.update(belt,native).menus,"Raised grip cannot open inventory");
             left.grip.position[1]=.94f;
             require(!hip.update(belt,native).menus,"Moving a held grip into the belt cannot open inventory");
+            // The reach is judged at the palm, however the wrist is turned.
+            const Quat turn=multiply(multiply(yaw(.5f),Quat{std::sin(-.6f),0,0,std::cos(.6f)}),Quat{0,0,std::sin(.4f),std::cos(.4f)});
+            for(float drop:{.56f,.92f,.52f,.96f}) {
+                left.squeeze=0;hip.update(belt,native);left.squeeze=1;
+                const Vec3 palm{-.27f,1.7f-drop,0},reach=rotate(turn,palmPoint(0));
+                assign(left.grip,{{palm.x-reach.x,palm.y-reach.y,palm.z-reach.z},turn});
+                require(hip.update(belt,native).menus==(drop>.54f && drop<.94f?1u:0u),"The hip reach did not follow the palm");
+            }
         }
         buttons.hands[0].primary=1;
         require(!shortcuts.update(buttons,native).menus,"Initial held menu button must wait for a tracked neutral sample");
@@ -950,6 +1271,9 @@ int main() {
         buttons.uiInteractionActive=0;
         require(!shortcuts.update(buttons,native).menus,"Pointer capture exit must not replay a held contextual click");
         buttons.hands[0].primary=0;shortcuts.update(buttons,native);
+        buttons.uiInteractionActive=buttons.uiResting=1;shortcuts.update(buttons,native);buttons.hands[0].primary=1;
+        require(shortcuts.update(buttons,native).menus==1,"X must put the pack away while a pointer rests on it");
+        buttons.hands[0].primary=0;buttons.uiInteractionActive=buttons.uiResting=0;shortcuts.update(buttons,native);
         native.modal=true;buttons.hands[0].primary=1;buttons.hands[1].stickClick=1;
         const auto modalActions=shortcuts.update(buttons,native);
         require(!modalActions.menus && !modalActions.replies,"A native modal must block inventory, stats and pause shortcuts");

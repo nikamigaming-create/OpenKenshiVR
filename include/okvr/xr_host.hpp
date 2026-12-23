@@ -34,6 +34,8 @@ public:
     void shutdown() noexcept;
     const Eye& eye(unsigned index) const { return eyes_.at(index); }
     const Hand& hand(unsigned index) const { return hands_.at(index); }
+    // Ask the runtime, before any session exists, how large one eye wants to be.
+    static bool recommendedSize(UINT& width,UINT& height,UINT& maxWidth,UINT& maxHeight);
     Pose head() const;
     bool initialized() const { return instance_!=XR_NULL_HANDLE; }
     bool exiting() const { return exit_; }

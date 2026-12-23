@@ -32,6 +32,20 @@ inline Vec3 rotate(Quat q, Vec3 p) {
 inline Pose compose(Pose origin, Pose local, float unitsPerMeter=1) {
     return {origin.position+rotate(origin.orientation,local.position*unitsPerMeter),multiply(origin.orientation,local.orientation)};
 }
+// OpenXR's grip pose is not a wrist. It lies in the middle of the closed
+// palm, with -Z along the handle from the little finger to the thumb and +X
+// straight through the palm (out of the left one, into the right one).
+// Everything after this uses the hand itself: the wrist joint, with the
+// fingers along -Z and the thumb along +Y. The palms face each other in X.
+constexpr float wristBehindPalm=.080f,wristAbovePalm=.030f;
+inline Pose handFromGrip(Pose grip,unsigned side,float pitch=0) {
+    const float back=side?1.f:-1.f;
+    grip.orientation=multiply(grip.orientation,{std::sin(pitch*.5f),0,0,std::cos(pitch*.5f)});
+    return compose(grip,{{back*wristAbovePalm,wristBehindPalm,0},{-.70710678f,0,0,.70710678f}});
+}
+// The same palm, seen from the hand. Reaching for a place on the body is
+// judged here, where the controller really is, not at the wrist.
+inline Vec3 palmPoint(unsigned side) {return {side?-wristAbovePalm:wristAbovePalm,0,-wristBehindPalm};}
 inline Mat4 view(Pose p) {
     auto q=conjugate(p.orientation);
     const float x=q.x,y=q.y,z=q.z,w=q.w;

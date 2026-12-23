@@ -14,6 +14,7 @@ import zipfile
 from source_policy import ROOT, audit_archive, git, tracked_files
 
 MODULES = ('OpenKenshiVR.dll', 'OpenKenshiVR_Game.dll')
+GEAR = ('book.okg', 'case.okg', 'cuff.okg', 'pack.okg', 'slate.okg')
 PINS = {
     'OpenXR-SDK': 'f2448a8797c85814aa892efc1ab8707900fbcc78',
     'minhook': 'd94c64d32ea37bc4f5ee47d580709f70c6fb6080',
@@ -86,8 +87,21 @@ def validate_pe(data):
         raise ValueError('Candidate must be an x64 PE32+ DLL')
 
 
-def validate_receipt(receipt, revision, modules):
-    if not isinstance(receipt, dict) or receipt.get('schema') != 1 or receipt.get('abi') != 11 or receipt.get('gitCommit') != revision:
+def validate_gear(data):
+    """Same bounds as the loader in src/gear_mesh.cpp, and no trailing bytes."""
+    if len(data) < 20:
+        raise ValueError('Gear model is truncated')
+    magic, vertices, size, levels, reserved = struct.unpack_from('<4s4I', data)
+    if (magic != b'OKG1' or reserved or not vertices or vertices % 3 or vertices > 300000
+            or size not in {512, 1024, 2048} or levels != size.bit_length() - 2):
+        raise ValueError('Gear model header is invalid')
+    texture = sum((size >> level) ** 2 for level in range(levels))
+    if len(data) != 20 + vertices * 32 + 2 * texture:
+        raise ValueError('Gear model size does not match its header')
+
+
+def validate_receipt(receipt, revision, modules, gear):
+    if not isinstance(receipt, dict) or receipt.get('schema') != 1 or receipt.get('abi') != 12 or receipt.get('gitCommit') != revision:
         raise ValueError('Build receipt does not identify this source revision and ABI')
     records = receipt.get('modules')
     if not isinstance(records, list) or len(records) != 2:
@@ -101,6 +115,14 @@ def validate_receipt(receipt, revision, modules):
         validate_pe(modules[name])
         if by_name.get(name) != digest(modules[name]):
             raise ValueError('Candidate module differs from clean-build receipt: ' + name)
+    models = receipt.get('gear')
+    if (not isinstance(models, list) or len(models) != len(GEAR) or not all(isinstance(m, dict) for m in models)
+            or {m.get('file') for m in models} != set(GEAR)):
+        raise ValueError('Build receipt must contain exactly the modelled gear')
+    for model in models:
+        validate_gear(gear[model['file']])
+        if model.get('sha256') != digest(gear[model['file']]):
+            raise ValueError('Gear model differs from clean-build receipt: ' + model['file'])
 
 
 def validate_configuration(data):
@@ -224,7 +246,8 @@ def main():
     project = tracked_files(revision)
     modules = {name: (ROOT / 'build' / 'Release' / name).read_bytes() for name in MODULES}
     receipt = json.loads(args.build_receipt.read_text(encoding='utf-8-sig'))
-    validate_receipt(receipt, revision, modules)
+    gear = {name: (ROOT / 'build' / 'Release' / 'gear' / name).read_bytes() for name in GEAR}
+    validate_receipt(receipt, revision, modules, gear)
     validate_configuration(project['config/OpenKenshiVR.ini'])
     out = args.output_directory.resolve()
     if out.exists():
@@ -237,12 +260,13 @@ def main():
     dependency_record = write_archive(out / 'OpenKenshiVR-dependency-source.zip', dependencies,
                                       {'schema': 1, 'dependencies': provenance}, 'DEPENDENCY-SOURCE-MANIFEST.json')
     payload = dict(modules)
+    payload.update(('OpenKenshiVR/gear/' + name, data) for name, data in gear.items())
     payload['OpenKenshiVR.ini'] = project['config/OpenKenshiVR.ini']
     payload['INSTALL.md'] = project['docs/experimental-install.md']
     for name, data in project.items():
         if name in {'LICENSE', 'THIRD_PARTY.md'} or name.startswith('licenses/'):
             payload[name] = data
-    metadata = {'schema': 1, 'project': 'OpenKenshiVR', 'gitCommit': revision, 'abi': 11,
+    metadata = {'schema': 1, 'project': 'OpenKenshiVR', 'gitCommit': revision, 'abi': 12,
                 'status': 'experimental local candidate; not verified as a playable release',
                 'stage': 'experimental-candidate', 'physical_headset': False, 'broad_gameplay': False,
                 'turret_controller_aim_fire': False, 'grip_default': False,

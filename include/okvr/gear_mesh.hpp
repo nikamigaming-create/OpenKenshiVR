@@ -1,22 +1,44 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include "math.hpp"
+#include <algorithm>
+#include <cmath>
 #include <cstdint>
+#include <memory>
+#include <string>
 #include <vector>
 
 namespace okvr {
-enum class Shape { Plane,LeftCuff,RightCuff,Pack,Book,Item };
+enum class Shape { Plane,LeftCuff,RightCuff,Pack,Book,Item,Slate,Case };
 struct GearVertex {
     Vec3 point;
     float u,v;
-    // Material alpha byte: 0 live surface, 1 skin depth, 248 retaining
-    // loop, 249 quantity stamp, 250 packed object, 251..254 tabs, 255 solid.
+    // Material alpha byte: 0 live surface, 1 skin depth, 241..246 index
+    // tabs, 247 baked finish, 248 retaining loop, 249 quantity stamp,
+    // 250 packed object, 255 plain solid.
     uint32_t color;
     // Local texture coordinates are independent of lining/hit coordinates.
+    // Baked finishes address their own atlas with these.
     float materialU{},materialV{};
 };
 using Mesh=std::vector<GearVertex>;
+constexpr unsigned gearTabs=6;
+constexpr unsigned gearTab(unsigned material){return material>240 && material<=240+gearTabs?material-240:0;}
 const Mesh& gearMesh(Shape shape);
+struct GearBounds;
+const GearBounds* gearBounds(Shape shape);
+// Modelled gear, built by tools/build_gear.py. Two BC3 mip chains follow:
+// colour with roughness, then object-space normal with metalness.
+struct GearFinish {
+    unsigned size{};
+    std::vector<std::vector<uint8_t>> colour,surface;
+};
+// Null while a shape uses the built-in fallback.
+const GearFinish* gearFinish(Shape shape);
+// Load once, before the first gearMesh call. Every asset is validated in
+// full, and a damaged or missing one leaves only that shape on its fallback.
+unsigned loadGear(const std::wstring& directory,std::string& report);
+bool readGear(const std::vector<uint8_t>& bytes,Mesh& mesh,GearFinish& finish);
 // x is the mesh's longitudinal coordinate. Both render and picking apply
 // the same radial scale at each vertex, before the panel transform.
 struct CuffTaper {
@@ -59,6 +81,16 @@ struct GearBounds {
     };
     const Mesh* source;
     std::vector<Bound> blocks;
+    // The arm fit is linear in each axis, so the corners bound a warped box.
+    static Bound warp(const Bound& b,const CuffTaper& taper) {
+        Bound r{taper.apply(b.lo),taper.apply(b.lo)};
+        for(int i=1;i<8;++i) {
+            const Vec3 p=taper.apply({i&1?b.hi.x:b.lo.x,i&2?b.hi.y:b.lo.y,i&4?b.hi.z:b.lo.z});
+            r.lo={std::min(r.lo.x,p.x),std::min(r.lo.y,p.y),std::min(r.lo.z,p.z)};
+            r.hi={std::max(r.hi.x,p.x),std::max(r.hi.y,p.y),std::max(r.hi.z,p.z)};
+        }
+        return r;
+    }
     explicit GearBounds(const Mesh& mesh):source(&mesh) {
         blocks.reserve((mesh.size()+batch-1)/batch);
         constexpr Vec3 margin{.00005f,.00005f,.00005f};
@@ -90,11 +122,15 @@ inline float gearRay(Shape shape,Vec3 origin,Vec3 direction,float width,float he
     const Vec3 closest=o+ray*std::max(0.f,-gearDot(o,ray)/gearDot(ray,ray));
     if(gearDot(closest,closest)>1.f)return -1;
     const auto& mesh=custom?*custom:gearMesh(shape);
-    const bool indexed=bounds && bounds->source==&mesh && !cuff;
+    if(!bounds && !custom)bounds=gearBounds(shape);
+    const bool indexed=bounds && bounds->source==&mesh;
     for(size_t i=0;i+2<mesh.size();i+=3) {
-        if(indexed && i%GearBounds::batch==0 && !bounds->blocks[i/GearBounds::batch].intersects(origin,direction,best)) {
-            i+=GearBounds::batch-3;
-            continue;
+        if(indexed && i%GearBounds::batch==0) {
+            const auto& block=bounds->blocks[i/GearBounds::batch];
+            if(!(cuff?GearBounds::warp(block,taper):block).intersects(origin,direction,best)) {
+                i+=GearBounds::batch-3;
+                continue;
+            }
         }
         const auto& a=mesh[i];const auto& b=mesh[i+1];const auto& c=mesh[i+2];
         const Vec3 start=cuff?taper.apply(a.point):a.point;
@@ -110,7 +146,7 @@ inline float gearRay(Shape shape,Vec3 origin,Vec3 direction,float width,float he
         const float d=gearDot(f,q)/det;
         if(!(d>0 && d<best))continue;
         const unsigned material=a.color>>24;
-        const unsigned section=material>=251 && material<=254?255-material:0;
+        const unsigned section=gearTab(material);
         if(tab)*tab=section;
         best=d;active=section || (material>=248 && material<=250) || (!a.color && det>0);
         u=std::clamp(a.u+t*(b.u-a.u)+r*(c.u-a.u),0.f,1.f);

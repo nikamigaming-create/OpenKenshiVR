@@ -173,6 +173,23 @@ remain separate acceptance requirements.
 - No CPU texture round trip in the shipping frame path. No resource rebuild, mesh search or shader compilation in steady-state frames.
 - GPU measurements of the synthetic probe are not a Kenshi FPS prediction.
 
+## Shadow method
+
+Kenshi offers a warped map (`shadow mode=2`, its default) and cascades
+(`shadow mode=1`). The warped map puts the camera at its corner and covers
+about 45 degrees to each side of forward. An eye sees further than that, so
+the map's edge shows as hard shadow boxes that follow the player. With
+`cascade_shadows=1` (default) and experimental stereo on, the adapter selects
+cascades as the renderer starts, in memory. `settings.cfg` changes only if the
+player saves the options screen while VR runs. While the rig is active, the
+camera's plain field of view covers both eyes so the cascades are fitted to
+everything visible.
+
+On 2026-12-23 a render dump showed `Deferred_MainLight_CSM` with the setting
+still at 2, and thirteen views, nine in low sun, had no box edges. Cascades
+issue more shadow draws (about 1,300 against 375 in one frame). Their cost in
+frame time has not been measured.
+
 ## Private diagnostics
 
 `run-game.ps1 -RigHandCurl` enables an experimental native hand closure

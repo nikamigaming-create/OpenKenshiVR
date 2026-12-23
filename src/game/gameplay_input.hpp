@@ -137,6 +137,11 @@ inline bool gameplayMoveIntent(const OkvrPose& head,float sx,float sy,GameplayMo
     return true;
 }
 
+// Cosine between the chest and the gaze. Start past about 50 degrees and
+// carry on until the two nearly agree, so small glances never move the feet.
+inline bool gameplayBodyTurn(float cosine,bool turning) {
+    return gameplayFinite(cosine) && cosine<(turning?.985f:.64f);
+}
 inline bool gameplayIdleFaceAllowed(bool isIdle,bool inCombat,bool normalMode,bool animationOverride,bool inFurniture,bool beingCarried) {
     return isIdle && !inCombat && normalMode && !animationOverride && !inFurniture && !beingCarried;
 }

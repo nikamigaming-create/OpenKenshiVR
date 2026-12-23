@@ -9,8 +9,8 @@ import unittest
 import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
-from package_candidate import (MODULES, digest, safe_name, selected_dependency, source_bytes,
-                               validate_configuration, validate_pe, validate_receipt,
+from package_candidate import (GEAR, MODULES, digest, safe_name, selected_dependency, source_bytes,
+                               validate_configuration, validate_gear, validate_pe, validate_receipt,
                                verify_archive, write_archive)
 
 
@@ -25,6 +25,11 @@ def pe_fixture(machine=0x8664, flags=0x2000):
     return bytes(data)
 
 
+def gear_fixture(size=512, levels=8, vertices=3):
+    texture = sum((size >> level) ** 2 for level in range(levels))
+    return struct.pack('<4s4I', b'OKG1', vertices, size, levels, 0) + bytes(vertices * 32 + 2 * texture)
+
+
 class CandidatePackageTests(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory(prefix='okvr-candidate-test-')
@@ -33,23 +38,36 @@ class CandidatePackageTests(unittest.TestCase):
 
     def test_receipt_binds_both_modules_and_exact_commit(self):
         modules = {name: pe_fixture() for name in MODULES}
-        receipt = {'schema': 1, 'abi': 11, 'gitCommit': '1' * 40,
+        receipt = {'schema': 1, 'abi': 12, 'gitCommit': '1' * 40,
                    'modules': [{'file': name, 'sha256': digest(data)} for name, data in modules.items()]}
-        validate_receipt(receipt, '1' * 40, modules)
+        gear = {name: gear_fixture() for name in GEAR}
+        receipt['gear'] = [{'file': name, 'sha256': digest(data)} for name, data in gear.items()]
+        validate_receipt(receipt, '1' * 40, modules, gear)
+        with self.assertRaisesRegex(ValueError, 'Gear model differs'):
+            validate_receipt(receipt, '1' * 40, modules, dict(gear, **{GEAR[0]: gear_fixture(vertices=6)}))
+        with self.assertRaisesRegex(ValueError, 'exactly the modelled gear'):
+            validate_receipt(dict(receipt, gear=receipt['gear'][1:]), '1' * 40, modules, gear)
         with self.assertRaisesRegex(ValueError, 'source revision'):
-            validate_receipt(receipt, '2' * 40, modules)
+            validate_receipt(receipt, '2' * 40, modules, gear)
         modules[MODULES[1]] += b'changed'
-        with self.assertRaisesRegex(ValueError, 'differs'):
-            validate_receipt(receipt, '1' * 40, modules)
+        with self.assertRaisesRegex(ValueError, 'module differs'):
+            validate_receipt(receipt, '1' * 40, modules, gear)
         receipt['modules'][1] = receipt['modules'][0]
         with self.assertRaisesRegex(ValueError, 'duplicate'):
-            validate_receipt(receipt, '1' * 40, modules)
+            validate_receipt(receipt, '1' * 40, modules, gear)
 
     def test_non_x64_and_non_dll_inputs_are_rejected(self):
         validate_pe(pe_fixture())
         for data in (b'not PE', pe_fixture(0x14c), pe_fixture(flags=0)):
             with self.subTest(data=data[:2]), self.assertRaises(ValueError):
                 validate_pe(data)
+
+    def test_gear_models_match_the_loader_format(self):
+        good = gear_fixture()
+        validate_gear(good)
+        for data in (b'', b'OKG2' + good[4:], good + b'x', good[:-1], gear_fixture(vertices=4), gear_fixture(levels=7)):
+            with self.subTest(size=len(data)), self.assertRaises(ValueError):
+                validate_gear(data)
 
     def test_upstream_utf16_headers_preserve_exact_text_without_accepting_binaries(self):
         self.assertTrue(source_bytes('#pragma once\n'.encode('utf-16')))

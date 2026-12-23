@@ -38,6 +38,7 @@ struct PackLayout {
     std::vector<PackBay> bays;
     int lifted=-1;
     unsigned page{},pages{},models{};
+    bool stock{}; // Somebody else's goods, in the merchant's case
     std::shared_ptr<const Mesh> mesh,loose;
     std::shared_ptr<const GearBounds> bounds;
     struct Finish {unsigned first,count;std::string diffuse;};
@@ -47,7 +48,7 @@ struct PackLayout {
     int itemAt(int u,int v)const;
     PackDrop placement(unsigned index,int u,int v,float grabX,float grabY)const;
 };
-std::shared_ptr<const PackLayout> makePack(const OkvrPackState& state,unsigned page,int lifted);
+std::shared_ptr<const PackLayout> makePack(const OkvrPackState& state,unsigned page,int lifted,bool stock=false);
 // Art coordinates run along the lining. The hinged leaf bends in front of
 // the open bag. Both stored models and suspended placement use this transform.
 inline Vec3 packPoint(float x,float y,float z) {
