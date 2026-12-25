@@ -2,34 +2,36 @@
 
 ## Getting started
 
-Raise either forearm and look at it. Use the other hand to point and press
-the trigger. The cuff wraps around the forearm between the solved wrist
-and elbow. The two sides have different controls.
+Turn either forearm over, palm towards your face. A bracer swings out from
+under the arm and comes to rest on the inside of it, over sleeves or plate.
+Touch it with the other hand, or point and press the trigger. Turn the arm
+back and it folds away, leaving the character's own clothes and armour.
 
 | Where | Action |
 | --- | --- |
-| Blood dial | Open character stats |
-| Food dial | Show or hide the original HUD, including squad selection |
-| Reverse of either cuff | Turn the arm over for Home, Pack, Book and Pause or Play |
+| Blood dial | Open the journal at your condition |
+| Food dial | Open the journal at your squad |
+| The four seals beside the dials | Home, Pack, Book, and Pause or Play. Pointing at one shows its word |
 | At either shoulder | Start a fresh grip on that side and pull the backpack forward |
 | At your chest | Grip and pull out the field journal with either hand |
-| With a weapon drawn | The weapon hand does not reach for gear, so a backswing cannot open the pack or the book. The free hand still can |
+| **Map** on the squad pages | Open the campaign map with your squads on it |
+| With a weapon drawn | The weapon arm keeps its bracer folded and does not reach for gear, so a backswing cannot open the pack or the book. The free hand still can |
 | Talking to a trader | The trade case opens between you: your pack on the left, their goods on the right, with a price card |
 | Conversations and orders | A slate shows the lines. Touch or point at one to choose it |
 | On a loose panel, book or bag | Grip to move and turn it, tilt the same stick vertically to resize, release to pin |
 | While gripping | Tap A on the right or X on the left to carry the object as you move and turn. Tap again to pin |
 | Home or the journal's Recall windows | Bring the workspace back into reach, restoring default size and clearing carry |
 
-Keep pointing at a cuff and squeeze the grip on the arm wearing it for a
+Keep pointing at a bracer and squeeze the grip on the arm wearing it for a
 more detailed reading. Release to finish. Wider exit angles keep the controls
-active while you point. Lowering the arm or looking away disarms the controls
-while the leather stays on the forearm. Neither hand can operate its own cuff.
+active while you point. Lowering the arm or looking away disarms them. Neither
+hand can operate its own bracer.
 
 Use the journal's tabs to switch sections or turn the pages at the bottom corners. It
 reports live blood, hunger, limb condition and pause state. The rig spread
-enables either cuff independently, changes reach and height, and switches
+enables either bracer independently, changes reach and height, and switches
 the book between carried and pinned. The choices last for the session.
-If both cuffs are off, pull the book from the chest to bring them back.
+If both bracers are off, pull the book from the chest to bring them back.
 
 ## Packing
 
@@ -89,13 +91,99 @@ while your head remains free. Title and loading screens retain their
 full-size panel. Either pointer can operate other native windows. Trigger
 presses a widget and primary performs its contextual action.
 
-Y opens the journal at your skills and X opens the pack. Dialogue keeps its shortcuts. Outside dialogue the right
-stick click toggles pause. B draws or sheathes an owned equipped weapon
+Y opens the journal where you left it, first at your squad, and puts it
+away again. X opens the pack. Dialogue keeps its shortcuts. Outside
+dialogue the right stick click toggles pause. B draws or sheathes an owned equipped weapon
 when gameplay owns input. Idle equipment and windows allow locomotion.
 A pointer on a control or an active manipulation reserves the interaction.
 Draw intent survives stale UI packets. Combat and movement still use their
 freshness checks. Sheathing, removing equipment, changing characters,
 losing tracking or losing focus clears draw intent.
+
+### Look
+
+Everything drawn on the gear is meant to have been made by somebody in
+Kenshi: paper, hide, brass, a pen, a brush and a set of rubber stamps. There
+are no filled buttons, rounded boxes or progress bars.
+
+- Lettering is the game's own, read from `data/gui/fonts` in the player's
+  installation: the worn serif for writing, the rubber stamp for headings
+  and keys. Names neither can write use the font of Kenshi's windows. No
+  font is distributed with the mod.
+- Red pencil rings what you point at. Ochre paint marks what is picked or
+  open. A framed stamp means an order or setting is in force.
+- Blood, food and skills are pen strokes. The condition page shows a
+  surgeon's engraving with hurt limbs inked in red.
+- The index tabs are dyed hide, lettered with a brush in the model itself.
+
+`src/ink.cpp` holds these marks, and `src/*_art.cpp` lays out each sheet.
+
+### Leading a squad
+
+You play from inside one body. Whoever joins you falls in behind you, and
+the journal's squad pages say what everybody does next.
+
+Hiring never moves you out of your body. Kenshi would jump into a recruit
+whose looks can be changed and open its flat character editor. Here that is
+left to a plastic surgeon. People also step round you while you stand still
+instead of pushing you aside.
+
+The left page lists the people of one squad with their blood, food and
+orders. The right page holds the orders and all squads.
+
+- An order goes to everyone in the open squad. Touch names first to give
+  it to those people only. Touch an order that is framed to lift it.
+- **Follow me** is Kenshi's bodyguard job, placed before any other job a
+  person has. They stay close and fight whoever attacks you. **Hold
+  ground**, **Passive**, **Chase** and **Ranged** are the switches on
+  Kenshi's own order bar.
+- Hold the trigger on a name and let go over a squad to move that person,
+  or over **New squad** to form one. With names picked you can simply
+  touch **New squad**. If several names are picked and you
+  drag one of them, all of them move. Squads that can take them are ringed.
+- Touch a squad to open it. An empty one can be disbanded.
+- Pick one name and touch **Be them** to go on in that body. Your followers
+  follow the new body. If that person was following you, the body you left
+  follows in turn.
+
+**Follow me** and **Hold ground** exclude each other: giving one lifts the
+other. If the body you are in dies, you stay with it for four seconds. Then
+the nearest of your people who is on their feet steps forward and you go on
+as them. If you are only knocked out, nothing is decided for you: open the
+journal or the map and choose somebody, or wait.
+
+All of it uses Kenshi's own jobs, orders and squads, so the original screens
+show the same thing and saves need nothing from the mod.
+
+### The campaign map
+
+There is no camera over the battlefield in VR. The overview is an object
+instead: touch **Map** on the squad pages and a hide-backed map opens on the
+table in front of you. Grip it to carry, turn or resize it like the journal.
+
+- The land is raised from Kenshi's own terrain and washed with its painted
+  map. The towns you have discovered stand on it. **Nearer** and **Farther**
+  step through three scales, around the open squad.
+- The piece with the straw hat is you. Each squad has a hooded piece with a
+  spear, standing where the first of its people on their feet is. Your own
+  squad's piece stands for whoever is with you. Pieces turn as their people
+  do, and hop along while they travel.
+- Pinch a piece with the trigger, or point at it and hold the trigger. Put it
+  down on the land and the squad walks there. The piece returns to where they
+  really are, and a flag and a dashed line show where they are bound. Put it
+  down on your own piece and they follow you instead.
+- Touch a piece to read who is in its squad. **Follow me**, **Hold ground**
+  and **Be them** act on that squad, or on the names you pick. Hold a name and
+  let go over the land to send that person alone.
+
+Someone sent away stops following you, or they would turn back at once.
+
+### Weight
+
+Everything handled answers with a pulse and a sound: hide when gear comes off
+the body, a thud when goods drop into a bay, wood when a piece lands. The
+sounds are computed from noise and a few resonances in `src/foley.cpp`, so no
+recording is shipped. `gear_volume` in `OpenKenshiVR.ini` sets how loud they are.
 
 ### Trading
 
@@ -106,12 +194,12 @@ the trader. Unreadable layouts leave the original window in place.
 
 ## Implementation
 
-The cuff, journal, pack, trade case and slate are modelled in Blender by
+The bracer, journal, map, pack, trade case and slate are modelled in Blender by
 `tools/gear_blender.py` and packed by `tools/build_gear.py` into
 `OpenKenshiVR/gear/*.okg`. A missing model falls back to a built-in shape.
 
-Bridge ABI 12 publishes the selected character, vitals, native surfaces
-and a revisioned inventory snapshot. The host owns the snapshot storage.
+Bridge ABI 15 publishes the selected character, vitals, native surfaces,
+a revisioned inventory snapshot, and the places of squads and known towns. The host owns the snapshot storage.
 Record keys, quantities, section sizes, exact cells, compatible slots and
 eligible stack targets come from the game thread. Equipping a backpack
 adds the container's own sections even with its child window closed.
@@ -121,6 +209,17 @@ the installation's data and mod mounts. The bounded OGRE reader uses
 triangle lists, positions and UVs. Supported DXT1, DXT3 and DXT5 diffuse
 maps use their smaller mips. Missing or unsupported assets use a matte
 tint or solid stand-in with the same footprint.
+
+A worker surveys each view of the map. It reads the heights in
+`data/newland/land/fullmap.tif` and one mip of `data/gui/gfx/GUI_Map.dds` from
+the player's installation. Neither is distributed. Without them the map stays
+flat and unpainted, and the pieces still stand where they belong.
+
+The adapter measures how far the skin, clothes and armour stand off each
+forearm: sixteen directions around it, in its half by the wrist and the half by
+the elbow. It measures again when the outfit changes. The bracer rests on the
+highest point beneath it in each half. It stays within a third of the
+forearm's length, so a plate that flares out further may poke through.
 
 Leather loops follow the packed model at each attachment point. Their
 shape comes from a cross section through the item or pile. The keeper
@@ -134,12 +233,12 @@ operations. An unexpected insertion failure attempts to restore the
 original cell. A changed inventory cancels an in-flight gesture.
 The 3D path never picks up a desktop mouse item.
 
-A cuff uses the calibrated controller-to-wrist transform applied to the
-current solved native hand. Two weighted cross-sections of the morphed
-body provide offsets, taper and compression. Unsupported proportions
-fall back to the bone fit. Losing a required pose hides the cuff. Fresh
+A bracer uses the calibrated controller-to-wrist transform applied to the
+current solved native hand. It snaps out in under a fifth of a second once the
+forearm is turned over and looked at, and never rests half open. An arm
+that cannot be measured counts as a bare one. Losing a required pose hides the bracer. Fresh
 aim uses the last rendered geometry and requires a neutral sample after
-tracking returns. The book, cuff and bag share draw and hit triangles.
+tracking returns. The book, bracer and bag share draw and hit triangles.
 Full-resolution stereo scene depth, when available, lets nearer hands
 and scenery cover physical gear in each eye.
 
@@ -158,18 +257,18 @@ read back the final eyes.
 | Presentation | Both final eyes show world, readable readings, four distinct keys and the forearm over a 10 second motion sequence | Blank, mirrored or duplicated image, detached panel |
 | Interaction | Compare hover, press and release in both eyes for each command, including reopen | Held trigger repeats, cursor selects adjacent key, native click leaks |
 | Time | Pause, move the pointer, resume and confirm advancing XR frames and the paused flag | Frozen cursor or stale state |
-| Recovery | Lower, raise, inspect and release the cuff, then repeat while moving the head and hands | Flicker, stale pose, self-click or retained capture |
+| Recovery | Lower, raise, inspect and release the bracer, then repeat while moving the head and hands | Flicker, stale pose, self-click or retained capture |
 | Packing | Attempt a collision, merge a bundle, then place fabric in the same cells with the other hand | Lost or duplicated items, shifted placement, a change on invalid release |
 | Flaps | Hold a weapon over Gear, place it in its slot, then reverse through Bag | Premature drop, resize, repeated page turn or intermediate placement |
 | Hand contact | Lift at the material, withdraw and release while pointing at a clear space, then repeat with the hand on the destination | A distance ray takes over a contact lift or drops through the canvas |
-| Equipment | Check the loops, both sides of each cuff and the loose item in the palm while turning | Separate mount, accidental activation, missing depth |
+| Equipment | Check the loops, both bracers and the loose item in the palm while turning | Separate mount, accidental activation, missing depth |
 | Ergonomics | Physical headset, both controllers, near and far reach | Uncomfortable scale, unreadable text or misaligned ray |
 
 ## Shown in the running game, simulated controllers
 
 Observed on 2026-12-23 with the vanilla human save: pulling the pack from the
 shoulder, buying from the Hub barman until the purse was empty, a refused
-purchase, cuff dials beside a drawn club, and club hits and parries through
+purchase, dials worn beside a drawn club, and club hits and parries through
 Kenshi's damage rules. Looting containers, "put away" on the slate and gear
 lighting at night were not checked. Nothing here has been worn in a headset.
 

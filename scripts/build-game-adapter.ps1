@@ -15,6 +15,6 @@ try {
     $env:INCLUDE="$vcBase\VC\include;$project\.deps\v100-header-supplement;$WindowsSdk\Include;$sdk\Include;$sdk\Include\ogre;$boost;$project\include"
     $env:LIB="$vcBase\VC\lib\amd64;$WindowsSdk\Lib\x64;$project\.deps\KenshiLib_v0.5.0;$sdk\Libraries\ogre;$sdk\Libraries\mygui;$boost\stage\lib"
     $sources=Get-ChildItem -LiteralPath (Join-Path $project 'src\game') -Filter '*.cpp' | ForEach-Object FullName
-    & "$vcBase\VC\bin\x86_amd64\cl.exe" /nologo /LD /MD /O2 /GL /EHsc /W3 /wd4482 /DNDEBUG /DUNICODE /D_UNICODE /D_WIN32_WINNT=0x0601 /D_ITERATOR_DEBUG_LEVEL=0 "/Fo$objectDir\" $sources /link /LTCG /MACHINE:X64 "/OUT:$output\OpenKenshiVR_Game.dll" "/IMPLIB:$output\OpenKenshiVR_Game.lib" KenshiLib.lib OgreMain_x64.lib MyGUIEngine_x64.lib user32.lib
+    & "$vcBase\VC\bin\x86_amd64\cl.exe" /nologo /MP8 /LD /MD /O2 /GL /EHsc /W3 /wd4482 /DNDEBUG /DUNICODE /D_UNICODE /D_WIN32_WINNT=0x0601 /D_ITERATOR_DEBUG_LEVEL=0 "/Fo$objectDir\" $sources /link /LTCG /MACHINE:X64 "/OUT:$output\OpenKenshiVR_Game.dll" "/IMPLIB:$output\OpenKenshiVR_Game.lib" KenshiLib.lib OgreMain_x64.lib MyGUIEngine_x64.lib user32.lib
     if($LASTEXITCODE -ne 0) { throw 'VC100 game adapter build failed' }
 } finally { $env:PATH=$oldPath; $env:INCLUDE=$oldInclude; $env:LIB=$oldLib }

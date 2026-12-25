@@ -35,7 +35,7 @@ foreach($name in @('OpenKenshiVR.dll','OpenKenshiVR_Game.dll')) {
     $modules+=@{file=$name;sha256=(Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()}
 }
 $gear=@()
-foreach($name in @('book.okg','case.okg','cuff.okg','pack.okg','slate.okg')) {
+foreach($name in @('book.okg','bracer.okg','case.okg','map.okg','pack.okg','slate.okg')) {
     $path=Join-Path $project "build\Release\gear\$name"
     $gear+=@{file=$name;sha256=(Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()}
 }

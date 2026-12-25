@@ -24,7 +24,7 @@ establish sustained 90 Hz. Full native game and physical headset
 acceptance remain outstanding.
 
 A simulator session on 2026-12-23 used the vanilla human save and scripted
-controllers. It showed pack, trade, cuff and Iron Club melee working in the
+controllers. It showed pack, trade, wrist dials and Iron Club melee working in the
 running game, and warped-shadow box edges gone with cascades. The rows below
 keep their earlier status until each one's own evidence is recorded. No
 physical headset has been used.

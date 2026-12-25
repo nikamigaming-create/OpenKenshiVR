@@ -1,432 +1,573 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "okvr/ui_renderer.hpp"
-#include "pack_model.hpp"
-#include <d3dcompiler.h>
-#include <wrl/client.h>
+#include "d3d_check.hpp"
+#include "finish_textures.hpp"
+#include "okvr/background.hpp"
+#include "panel_pipeline.hpp"
+#include "panel_shader.hpp"
 #include <array>
-#include <cstring>
-#include <stdexcept>
-#include <string>
+#include <optional>
 #include <unordered_map>
+
 namespace okvr {
 using Microsoft::WRL::ComPtr;
+
 namespace {
-void check(HRESULT hr,const char* text) {if(FAILED(hr)) throw std::runtime_error(std::string(text)+": "+std::to_string(static_cast<unsigned>(hr)));}
-ComPtr<ID3DBlob> compile(const char* source,const char* entry,const char* profile) {
-    ComPtr<ID3DBlob> code,error;auto hr=D3DCompile(source,std::strlen(source),"OpenKenshiVR live menu surface",nullptr,nullptr,entry,profile,D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&code,&error);
-    if(FAILED(hr)) throw std::runtime_error(error?static_cast<const char*>(error->GetBufferPointer()):"UI shader compilation failed");return code;
-}
-struct SavedState {
-    ID3D11DeviceContext* context;
-    std::array<ComPtr<ID3D11RenderTargetView>,8> rt;
-    std::array<ID3D11RenderTargetView*,8> pointers{};
-    ComPtr<ID3D11DepthStencilView> depth;
-    ComPtr<ID3D11BlendState> blend;float factors[4]{};UINT sampleMask{};
-    ComPtr<ID3D11DepthStencilState> depthState;UINT stencil{};
-    ComPtr<ID3D11RasterizerState> raster;
-    ComPtr<ID3D11VertexShader> vs;ComPtr<ID3D11PixelShader> ps;ComPtr<ID3D11GeometryShader> gs;
-    ComPtr<ID3D11HullShader> hs;ComPtr<ID3D11DomainShader> ds;
-    ComPtr<ID3D11Buffer> vcb,gcb,pcb,vertices;UINT stride{},offset{};
-    std::array<ComPtr<ID3D11ShaderResourceView>,32> resources;std::array<ID3D11ShaderResourceView*,32> resourcePointers{};ComPtr<ID3D11SamplerState> sampler;
-    ComPtr<ID3D11InputLayout> layout;D3D11_PRIMITIVE_TOPOLOGY topology{};
-    std::array<D3D11_VIEWPORT,16> viewports{};UINT viewportCount=16;
-    bool full;
-    explicit SavedState(ID3D11DeviceContext* c,bool all):context(c),full(all) {
-        c->OMGetRenderTargets(8,pointers.data(),&depth);for(unsigned i=0;i<8;++i) rt[i].Attach(pointers[i]);
-        c->OMGetBlendState(&blend,factors,&sampleMask);c->OMGetDepthStencilState(&depthState,&stencil);
-        if(!full) return;
-        c->RSGetState(&raster);c->RSGetViewports(&viewportCount,viewports.data());
-        c->VSGetShader(&vs,nullptr,nullptr);c->PSGetShader(&ps,nullptr,nullptr);c->GSGetShader(&gs,nullptr,nullptr);c->HSGetShader(&hs,nullptr,nullptr);c->DSGetShader(&ds,nullptr,nullptr);
-        c->IAGetVertexBuffers(0,1,&vertices,&stride,&offset);
-        c->VSGetConstantBuffers(0,1,&vcb);c->GSGetConstantBuffers(0,1,&gcb);c->PSGetConstantBuffers(0,1,&pcb);
-        c->PSGetShaderResources(0,32,resourcePointers.data());for(unsigned i=0;i<32;++i)resources[i].Attach(resourcePointers[i]);
-        c->PSGetSamplers(0,1,&sampler);c->IAGetInputLayout(&layout);c->IAGetPrimitiveTopology(&topology);
+constexpr unsigned colorTargets = D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT, textureSlots = 32;
+constexpr UINT everySample = 0xffffffff;
+
+// Texture registers of the panel shader.
+enum TextureSlot : UINT { ImageSlot = 0, ItemSlot = 1, SceneSlot = 2, BakedSlot = 3 };
+
+// The game's render targets and how it blends into them, put back on
+// destruction.
+class SavedOutputs {
+    ID3D11DeviceContext* context_;
+    std::array<ID3D11RenderTargetView*, colorTargets> colors_{};
+    ComPtr<ID3D11DepthStencilView> depth_;
+    ComPtr<ID3D11BlendState> blend_;
+    float factors_[4]{};
+    UINT sampleMask_{};
+    ComPtr<ID3D11DepthStencilState> depthState_;
+    UINT stencil_{};
+
+public:
+    explicit SavedOutputs(ID3D11DeviceContext* context) : context_(context) {
+        context->OMGetRenderTargets(colorTargets, colors_.data(), &depth_);
+        context->OMGetBlendState(&blend_, factors_, &sampleMask_);
+        context->OMGetDepthStencilState(&depthState_, &stencil_);
     }
-    ~SavedState() {
-        if(full) {ID3D11ShaderResourceView* empty[32]{};context->PSSetShaderResources(0,32,empty);}
-        context->OMSetRenderTargets(8,pointers.data(),depth.Get());context->OMSetBlendState(blend.Get(),factors,sampleMask);context->OMSetDepthStencilState(depthState.Get(),stencil);
-        if(!full) return;
-        context->RSSetState(raster.Get());context->RSSetViewports(viewportCount,viewports.data());
-        context->VSSetShader(vs.Get(),nullptr,0);context->PSSetShader(ps.Get(),nullptr,0);context->GSSetShader(gs.Get(),nullptr,0);context->HSSetShader(hs.Get(),nullptr,0);context->DSSetShader(ds.Get(),nullptr,0);
-        auto vb=vertices.Get();context->IASetVertexBuffers(0,1,&vb,&stride,&offset);
-        auto a=vcb.Get(),b=gcb.Get(),c=pcb.Get();context->VSSetConstantBuffers(0,1,&a);context->GSSetConstantBuffers(0,1,&b);context->PSSetConstantBuffers(0,1,&c);
-        auto s=sampler.Get();context->PSSetShaderResources(0,32,resourcePointers.data());context->PSSetSamplers(0,1,&s);context->IASetInputLayout(layout.Get());context->IASetPrimitiveTopology(topology);
+
+    ~SavedOutputs() {
+        context_->OMSetRenderTargets(colorTargets, colors_.data(), depth_.Get());
+        context_->OMSetBlendState(blend_.Get(), factors_, sampleMask_);
+        context_->OMSetDepthStencilState(depthState_.Get(), stencil_);
+        for (auto view : colors_)
+            if (view)
+                view->Release();
     }
+
+    SavedOutputs(const SavedOutputs&) = delete;
+    SavedOutputs& operator=(const SavedOutputs&) = delete;
+
+    ID3D11RenderTargetView* firstColor() const { return colors_[0]; }
 };
-struct Constants {Mat4 vp[2],panel;float cursor[4];float dimensions[4];float crop[4];float preview[4];float mode[4];float taper[4],slope[4];float eye[2][4];Mat4 back[2];float arm[9][4];float reach[4];};
+
+// Everything the panels change, put back on destruction.
+class SavedPipeline {
+    ID3D11DeviceContext* context_;
+    std::optional<SavedOutputs> outputs_;
+    ComPtr<ID3D11RasterizerState> raster_;
+    std::array<D3D11_VIEWPORT, D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE>
+        viewports_{};
+    UINT viewportCount_ = UINT(viewports_.size());
+    ComPtr<ID3D11VertexShader> vertex_;
+    ComPtr<ID3D11PixelShader> pixel_;
+    ComPtr<ID3D11GeometryShader> geometry_;
+    ComPtr<ID3D11HullShader> hull_;
+    ComPtr<ID3D11DomainShader> domain_;
+    ComPtr<ID3D11Buffer> vertexConstants_, geometryConstants_, pixelConstants_, vertices_;
+    UINT stride_{}, offset_{};
+    std::array<ID3D11ShaderResourceView*, textureSlots> resources_{};
+    ComPtr<ID3D11SamplerState> sampler_;
+    ComPtr<ID3D11InputLayout> layout_;
+    D3D11_PRIMITIVE_TOPOLOGY topology_{};
+
+public:
+    explicit SavedPipeline(ID3D11DeviceContext* context) : context_(context) {
+        outputs_.emplace(context);
+        context->RSGetState(&raster_);
+        context->RSGetViewports(&viewportCount_, viewports_.data());
+        context->VSGetShader(&vertex_, nullptr, nullptr);
+        context->PSGetShader(&pixel_, nullptr, nullptr);
+        context->GSGetShader(&geometry_, nullptr, nullptr);
+        context->HSGetShader(&hull_, nullptr, nullptr);
+        context->DSGetShader(&domain_, nullptr, nullptr);
+        context->IAGetVertexBuffers(0, 1, &vertices_, &stride_, &offset_);
+        context->VSGetConstantBuffers(0, 1, &vertexConstants_);
+        context->GSGetConstantBuffers(0, 1, &geometryConstants_);
+        context->PSGetConstantBuffers(0, 1, &pixelConstants_);
+        context->PSGetShaderResources(0, textureSlots, resources_.data());
+        context->PSGetSamplers(0, 1, &sampler_);
+        context->IAGetInputLayout(&layout_);
+        context->IAGetPrimitiveTopology(&topology_);
+    }
+
+    ~SavedPipeline() {
+        // Panels' inputs go before the outputs return, and the game's inputs
+        // return after them: the same resource may be on both sides.
+        ID3D11ShaderResourceView* empty[textureSlots]{};
+        context_->PSSetShaderResources(0, textureSlots, empty);
+        outputs_.reset();
+        context_->RSSetState(raster_.Get());
+        context_->RSSetViewports(viewportCount_, viewports_.data());
+        context_->VSSetShader(vertex_.Get(), nullptr, 0);
+        context_->PSSetShader(pixel_.Get(), nullptr, 0);
+        context_->GSSetShader(geometry_.Get(), nullptr, 0);
+        context_->HSSetShader(hull_.Get(), nullptr, 0);
+        context_->DSSetShader(domain_.Get(), nullptr, 0);
+        context_->IASetVertexBuffers(0, 1, vertices_.GetAddressOf(), &stride_, &offset_);
+        context_->VSSetConstantBuffers(0, 1, vertexConstants_.GetAddressOf());
+        context_->GSSetConstantBuffers(0, 1, geometryConstants_.GetAddressOf());
+        context_->PSSetConstantBuffers(0, 1, pixelConstants_.GetAddressOf());
+        context_->PSSetShaderResources(0, textureSlots, resources_.data());
+        context_->PSSetSamplers(0, 1, sampler_.GetAddressOf());
+        context_->IASetInputLayout(layout_.Get());
+        context_->IASetPrimitiveTopology(topology_);
+        for (auto view : resources_)
+            if (view)
+                view->Release();
+    }
+
+    SavedPipeline(const SavedPipeline&) = delete;
+    SavedPipeline& operator=(const SavedPipeline&) = delete;
+};
+
+bool isContainer(Shape shape) {
+    return shape == Shape::Pack || shape == Shape::Case;
 }
+
+// What the shader draws for the pointer: nothing, a small ring on a flat
+// panel, or a larger one on gear, which also has worn metal under it.
+float cursorStyle(const UiSurface& surface, const UiPointerResult& pointer) {
+    const bool gear = surface.shape != Shape::Plane;
+    // A lifted item keeps trigger capture out in the air. Only mark a
+    // destination while the tip or ray actually intersects the pack.
+    const bool shown = pointer.hover || (pointer.captured && !isContainer(surface.shape));
+    if (shown && !pointer.tab)
+        return gear ? 2.f : 1.f;
+    return gear ? -1.f : 0.f;
+}
+
+// Where an eye's projection collapses: clip (0,0,1,0).
+Float4 eyePosition(const Mat4& clipToWorld) {
+    const auto& m = clipToWorld.m;
+    if (!(std::abs(m[3][2]) > 1.e-9f))
+        return {};
+    return {m[0][2] / m[3][2], m[1][2] / m[3][2], m[2][2] / m[3][2], 0};
+}
+
+void setArms(PanelConstants& constants, const UiArms& arms) {
+    constexpr float forearm = .075f, thickForearm = .08f, hand = .10f;
+    for (unsigned i = 0; i < 3; ++i) {
+        const auto& arm = arms.arm[i];
+        if (!arm.valid)
+            continue;
+        auto* capsule = constants.arm + i * 3;
+        capsule[0] = {arm.elbow.x, arm.elbow.y, arm.elbow.z, i == 2 ? thickForearm : forearm};
+        capsule[1] = {arm.wrist.x, arm.wrist.y, arm.wrist.z, hand};
+        capsule[2] = {arm.tip.x, arm.tip.y, arm.tip.z, 0};
+    }
+}
+} // namespace
+
 struct UiRenderer::Impl {
-    ComPtr<ID3D11Device> device;ComPtr<ID3D11DeviceContext> context;
-    struct Capture {ComPtr<ID3D11Texture2D> texture;ComPtr<ID3D11RenderTargetView> target;ComPtr<ID3D11ShaderResourceView> source;UINT width{},height{};uint64_t touched{};};
-    std::unordered_map<uint64_t,Capture> captures;
-    std::unordered_map<uint64_t,WristState> artwork;
-    std::unordered_map<Shape,ComPtr<ID3D11Buffer>> geometry;
-    std::unordered_map<Shape,std::shared_ptr<const Mesh>> layout;
-    struct Finish {ComPtr<ID3D11ShaderResourceView> view;uint64_t lastUsed{};};
-    std::unordered_map<std::string,Finish> finishes;
-    struct Baked {ComPtr<ID3D11ShaderResourceView> colour,surface;};
-    std::unordered_map<const GearFinish*,Baked> baked;
-    const Baked* gearTextures(Shape shape) {
-        const auto* finish=gearFinish(shape);
-        if(!finish)return nullptr;
-        auto& slot=baked[finish];
-        auto make=[&](const std::vector<std::vector<uint8_t>>& chain,ComPtr<ID3D11ShaderResourceView>& view) {
-            std::vector<D3D11_SUBRESOURCE_DATA> data;
-            unsigned size=finish->size;
-            for(const auto& level:chain){data.push_back({level.data(),std::max(1u,size/4)*16,0});size/=2;}
-            D3D11_TEXTURE2D_DESC d{};
-            d.Width=d.Height=finish->size;d.MipLevels=UINT(data.size());d.ArraySize=d.SampleDesc.Count=1;
-            d.Format=DXGI_FORMAT_BC3_UNORM;d.Usage=D3D11_USAGE_IMMUTABLE;d.BindFlags=D3D11_BIND_SHADER_RESOURCE;
-            ComPtr<ID3D11Texture2D> texture;
-            check(device->CreateTexture2D(&d,data.data(),&texture),"Gear finish");
-            check(device->CreateShaderResourceView(texture.Get(),nullptr,&view),"Gear finish view");
-        };
-        if(!slot.surface){make(finish->colour,slot.colour);make(finish->surface,slot.surface);}
-        return &slot;
-    }
-    ComPtr<ID3D11InputLayout> gearLayout;
-    ComPtr<ID3D11VertexShader> gearVS;
-    uint64_t frame=1,selected=0;
-    ComPtr<ID3D11VertexShader> vs;ComPtr<ID3D11GeometryShader> gs;ComPtr<ID3D11PixelShader> ps;
-    ComPtr<ID3D11Buffer> constants;ComPtr<ID3D11SamplerState> sampler;
-    ComPtr<ID3D11BlendState> captureBlend,compositeBlend;ComPtr<ID3D11DepthStencilState> depth;ComPtr<ID3D11RasterizerState> raster;
-    ComPtr<ID3D11DepthStencilState> panelDepthWrite,panelDepthRead;
-    struct Target {ComPtr<ID3D11Texture2D> texture,depth;ComPtr<ID3D11RenderTargetView> view;ComPtr<ID3D11DepthStencilView> depthView;};
-    Target output;
-    explicit Impl(ID3D11Device* d):device(d) {
+    struct Image {
+        ComPtr<ID3D11Texture2D> texture;
+        ComPtr<ID3D11RenderTargetView> target;
+        ComPtr<ID3D11ShaderResourceView> source;
+        UINT width{}, height{};
+    };
+
+    struct Painting {
+        WristState art;
+        std::vector<uint32_t> pixels;
+    };
+
+    // One live surface: pixels which MyGUI drew, or art painted for gear.
+    struct Capture {
+        Image image;
+        uint64_t touched{};
+        std::optional<WristState> art; // which the image shows
+        Background<Painting> painting;
+    };
+
+    // The final eye layers with a depth buffer for panels alone.
+    struct EyeOutput {
+        ComPtr<ID3D11Texture2D> texture;
+        ComPtr<ID3D11RenderTargetView> color;
+        ComPtr<ID3D11DepthStencilView> depth;
+        unsigned width{}, height{};
+    };
+
+    struct GearBuffer {
+        ComPtr<ID3D11Buffer> vertices;
+        std::shared_ptr<const Mesh> custom; // null for a shape's own mesh
+        UINT count = 0;
+        uint64_t drawn = 0;
+    };
+
+    enum class Pass { Visibility, Color };
+
+    ComPtr<ID3D11Device> device;
+    ComPtr<ID3D11DeviceContext> context;
+    std::launch work;
+    PanelPipeline pipeline;
+    FinishTextures finishes;
+    std::unordered_map<uint64_t, Capture> captures;
+    std::unordered_map<const Mesh*, GearBuffer> gear;
+    EyeOutput output;
+    uint64_t frame = 1, selected = 0;
+
+    Impl(ID3D11Device* d, std::launch w) : device(d), work(w), pipeline(d), finishes(d, w) {
         d->GetImmediateContext(&context);
-        const char* shader=R"(
-cbuffer Panel:register(b0){row_major float4x4 eyeVP[2];row_major float4x4 panel;float4 cursor;float4 dimensions;float4 crop;float4 preview;float4 mode;float4 taper;float4 slope;float4 eye[2];row_major float4x4 back[2];float4 arm[9];float4 reach;};
-struct V{float4 position:SV_POSITION;float2 uv:TEXCOORD;float4 material:COLOR;float2 itemUV:TEXCOORD2;};
-struct G{float4 position:SV_POSITION;float2 uv:TEXCOORD;float4 material:COLOR;float3 local:TEXCOORD1;float2 itemUV:TEXCOORD2;uint layer:SV_RenderTargetArrayIndex;};
-V gearVertex(float3 pos:POSITION,float2 uv:TEXCOORD,float4 col:COLOR,float2 itemUV:TEXCOORD2){
- float3 k=taper.xyz+clamp(pos.x,-.557,.557)*slope.xyz;
- pos.yz=float2(k.x*pos.y+2.25*pos.z*k.y,k.z*pos.z+pos.y*k.y/2.25);
- V o;o.position=mul(panel,float4(pos*dimensions.xyx,1));o.uv=uv;o.material=col;o.itemUV=itemUV;return o;
-}
-V vertex(uint id:SV_VertexID){
- const float2 uv[6]={float2(0,0),float2(1,0),float2(0,1),float2(0,1),float2(1,0),float2(1,1)};
- return gearVertex(float3(uv[id].x-.5,.5-uv[id].y,0),uv[id],0,0);
-}
-[maxvertexcount(6)]void geometry(triangle V v[3],inout TriangleStream<G> stream){
- for(uint eye=0;eye<2;++eye){
-  for(uint j=0;j<3;++j){
-   G o;o.position=mul(eyeVP[eye],v[j].position);o.uv=v[j].uv;o.layer=eye;
-   o.material=v[j].material;o.itemUV=v[j].itemUV;o.local=v[j].position.xyz;stream.Append(o);
-  }
-  stream.RestartStrip();
- }
-}
-Texture2D image:register(t0);Texture2D finish:register(t1);SamplerState linearClamp:register(s0);
-Texture2DArray<float> scene:register(t2);
-Texture2D bakeColour:register(t3);Texture2D bakeSurface:register(t4);
-// Baked gear: warm key light, cool sky, ground bounce and a GGX highlight.
-float3 lit(float3 albedo,float rough,float metal,float3 n,float3 v) {
- float3 l=normalize(float3(-.5,.8,.45)),h=normalize(l+v);
- float nl=saturate(dot(n,l)),nv=saturate(dot(n,v))+.0001,nh=saturate(dot(n,h)),vh=saturate(dot(v,h));
- float a=rough*rough,a2=a*a,d=nh*nh*(a2-1)+1;
- float k=(rough+1)*(rough+1)*.125;
- float3 f0=lerp(.04,albedo,metal),f=f0+(1-f0)*pow(1-vh,5);
- float3 spec=f*(a2/(3.14159*d*d))/(4*(nl*(1-k)+k)*(nv*(1-k)+k));
- float3 sky=lerp(float3(.30,.25,.20),float3(.50,.56,.66),n.y*.5+.5);
- float3 r=reflect(-v,n);
- float3 env=lerp(float3(.16,.13,.10),float3(.62,.66,.72),smoothstep(-.35,.75,r.y))*lerp(1,.45,rough);
- float3 fr=f0+(max(1-rough,f0)-f0)*pow(1-nv,5);
- return albedo*(1-metal)*(sky+nl*float3(1.05,.96,.82))+env*fr+min(spec,4)*nl*float3(1.05,.96,.82);
-}
-// Does this point of the world belong to the player's own arms?
-bool limb(float2 xy,float depth,uint layer) {
- float2 ndc=float2(xy.x*reach.x*2-1,1-xy.y*reach.y*2);
- float4 at=mul(back[layer],float4(ndc,depth,1));
- float3 s=at.xyz/at.w;
- bool found=false;
- for(int i=0;i<3;++i)for(int j=0;j<2;++j) {
-   float3 a=arm[i*3+j].xyz,b=arm[i*3+j+1].xyz-a;
-   float t=saturate(dot(s-a,b)/max(dot(b,b),1e-6)),r=arm[i*3+j].w;
-   float3 d=s-a-b*t;
-   if(dot(d,d)<r*r)found=true;
- }
- return found;
-}
-float4 pixel(G p):SV_TARGET{
- // The stereo world and the gear share clip space. Let nearer fingers
- // and scenery occlude a physical object independently in each eye.
- if(mode.z>0) {
-   float world=scene.Load(int4(p.position.xy,p.layer,0));
-   if(world+.00008<p.position.z && (reach.z==0 || limb(p.position.xy,world,p.layer)))discard;
- }
- if(eye[0].w>0)return 0; // visibility pass
- float3 n=normalize(cross(ddy(p.local),ddx(p.local)));
- if(p.material.a>0 && p.material.a<.01)return 0; // arm aperture
- float3 sun=normalize(float3(-.5,.8,.45));
- float light=.69+.31*saturate(dot(n,sun))+.04*n.y;
- float sheen=pow(saturate(dot(n,normalize(sun+float3(0,0,1)))),18);
- int tag=(int)round(255*p.material.a);
- if(mode.w!=0 && tag>240 && tag<248) {
-   float4 c=bakeColour.Sample(linearClamp,p.itemUV),b=bakeSurface.Sample(linearClamp,p.itemUV);
-   float3 bn=b.xyz*2-1;bn.x*=mode.w;
-   bn=normalize(mul((float3x3)panel,bn));
-   float3 v=normalize(eye[p.layer].xyz-p.local);
-   // Thin straps are single sheets. Light the side that is seen.
-   if(dot(bn,v)<-.3)bn=-bn;
-   float3 albedo=pow(abs(c.rgb),2.2);
-   int index=tag<247?tag-240:0;
-   if(index>0 && index==(int)slope.w)albedo*=1.55;
-   if(index>0 && index==(int)taper.w)albedo=lerp(albedo,float3(.17,.70,.46),.6);
-   float3 shade=lit(albedo,c.a,b.a,bn,v);
-   return float4(pow(shade/(1+.18*shade),1/2.2),1);
- }
- bool goods=tag>=248 && tag<=250;
- float4 color;
- if(tag>1){
-   int tab=tag>240 && tag<247?tag-240:0;
-   if(tab>0 && tab==(int)taper.w)return float4(.45,.86,.71,1);
-   float2 grid=floor(p.uv*(goods?float2(1024,768):float2(175,85)));
-   float speckle=frac(sin(dot(grid,float2(12.9898,78.233)))*43758.5453);
-   float selected=tab>0 && tab==(int)slope.w?.25:0;
-   if(goods)light=.55+.52*saturate(dot(n,sun))+.12*n.y;
-   color=float4(p.material.rgb*(light+selected+.16*(speckle-.5))+.026*sheen*p.material.r,1);
-   if(tag==250 && mode.y>0) {
-       float3 texel=finish.SampleGrad(linearClamp,frac(p.itemUV),ddx(p.itemUV),ddy(p.itemUV)).rgb;
-       color.rgb=texel*(light+.24)+.03;
-   }
-   if(tag==249)color=image.Sample(linearClamp,p.itemUV);
-   if(!goods)return color;
- } else {
-   color=image.Sample(linearClamp,crop.xy+p.uv*crop.zw);
- }
- if(mode.x>0) {
-    float2 xy=p.uv*dimensions.zw;
-    float2 d=min(xy-preview.xy,preview.zw-xy);
-    float edge=min(d.x,d.y);
-    float3 tint=mode.x==1?float3(1,.77,.35):mode.x==2?float3(.38,.87,.65):float3(1,.32,.16);
-    if(edge>=0)color.rgb=lerp(color.rgb,tint,edge<6?.95:goods?.16:.28);
- }
- if(!goods && (cursor.z<0 || cursor.z>1)) {
-   float metal=saturate((color.r-color.b)*2.2-.28);
-   color.rgb=color.rgb*light+sheen*metal*float3(.035,.027,.019);
- }
- // A faint backing keeps sparse UI text readable over the moving world.
- float4 backing=float4(float3(.018,.024,.033)*.10,.10);color=color+backing*(1-color.a);
- if(cursor.z>0){float2 delta=(p.uv-cursor.xy)*dimensions.zw;float distance=length(delta);if(cursor.z>1 && distance<20)color=float4(.01,.01,.01,1);if(cursor.z>1?distance<15 && distance>8:distance<7 && distance>3)color=float4(cursor.w>0?1:.2,1,.8,1);if(distance<2)color=float4(1,1,1,1);}
- return color;
-})";
-        auto v=compile(shader,"vertex","vs_4_0"),g=compile(shader,"geometry","gs_5_0"),p=compile(shader,"pixel","ps_4_0");
-        auto mesh=compile(shader,"gearVertex","vs_4_0");
-        check(d->CreateVertexShader(mesh->GetBufferPointer(),mesh->GetBufferSize(),nullptr,&gearVS),"Gear VS");
-        const D3D11_INPUT_ELEMENT_DESC elements[]={
-            {"POSITION",0,DXGI_FORMAT_R32G32B32_FLOAT,0,0,D3D11_INPUT_PER_VERTEX_DATA,0},
-            {"TEXCOORD",0,DXGI_FORMAT_R32G32_FLOAT,0,12,D3D11_INPUT_PER_VERTEX_DATA,0},
-            {"COLOR",0,DXGI_FORMAT_R8G8B8A8_UNORM,0,20,D3D11_INPUT_PER_VERTEX_DATA,0},
-            {"TEXCOORD",2,DXGI_FORMAT_R32G32_FLOAT,0,24,D3D11_INPUT_PER_VERTEX_DATA,0}};
-        check(d->CreateInputLayout(elements,4,mesh->GetBufferPointer(),mesh->GetBufferSize(),&gearLayout),"Gear vertices");
-        check(d->CreateVertexShader(v->GetBufferPointer(),v->GetBufferSize(),nullptr,&vs),"Panel VS");check(d->CreateGeometryShader(g->GetBufferPointer(),g->GetBufferSize(),nullptr,&gs),"Panel GS");check(d->CreatePixelShader(p->GetBufferPointer(),p->GetBufferSize(),nullptr,&ps),"Panel PS");
-        D3D11_BUFFER_DESC cb{};cb.ByteWidth=sizeof(Constants);cb.BindFlags=D3D11_BIND_CONSTANT_BUFFER;check(d->CreateBuffer(&cb,nullptr,&constants),"Panel constants");
-        D3D11_BLEND_DESC bd{};auto& rt=bd.RenderTarget[0];rt.BlendEnable=TRUE;rt.SrcBlend=D3D11_BLEND_SRC_ALPHA;rt.DestBlend=D3D11_BLEND_INV_SRC_ALPHA;rt.BlendOp=D3D11_BLEND_OP_ADD;rt.SrcBlendAlpha=D3D11_BLEND_ONE;rt.DestBlendAlpha=D3D11_BLEND_INV_SRC_ALPHA;rt.BlendOpAlpha=D3D11_BLEND_OP_ADD;rt.RenderTargetWriteMask=D3D11_COLOR_WRITE_ENABLE_ALL;
-        check(d->CreateBlendState(&bd,&captureBlend),"GUI alpha capture");rt.SrcBlend=D3D11_BLEND_ONE;check(d->CreateBlendState(&bd,&compositeBlend),"Premultiplied panel composite");
-        D3D11_DEPTH_STENCIL_DESC dd{};dd.DepthEnable=FALSE;dd.DepthWriteMask=D3D11_DEPTH_WRITE_MASK_ZERO;dd.DepthFunc=D3D11_COMPARISON_ALWAYS;check(d->CreateDepthStencilState(&dd,&depth),"Panel depth policy");
-        dd.DepthEnable=TRUE;dd.DepthWriteMask=D3D11_DEPTH_WRITE_MASK_ALL;dd.DepthFunc=D3D11_COMPARISON_LESS;
-        check(d->CreateDepthStencilState(&dd,&panelDepthWrite),"Panel visibility depth");
-        dd.DepthWriteMask=D3D11_DEPTH_WRITE_MASK_ZERO;dd.DepthFunc=D3D11_COMPARISON_EQUAL;
-        check(d->CreateDepthStencilState(&dd,&panelDepthRead),"Panel visibility read");
-        D3D11_RASTERIZER_DESC rd{};rd.FillMode=D3D11_FILL_SOLID;rd.CullMode=D3D11_CULL_NONE;rd.DepthClipEnable=TRUE;check(d->CreateRasterizerState(&rd,&raster),"Panel rasterizer");
-        D3D11_SAMPLER_DESC sd{};sd.Filter=D3D11_FILTER_ANISOTROPIC;sd.MaxAnisotropy=4;sd.AddressU=sd.AddressV=sd.AddressW=D3D11_TEXTURE_ADDRESS_CLAMP;sd.MaxLOD=D3D11_FLOAT32_MAX;check(d->CreateSamplerState(&sd,&sampler),"GUI sampling");
     }
-    ID3D11ShaderResourceView* itemFinish(const std::string& path) {
-        auto found=finishes.find(path);
-        if(found!=finishes.end()) {
-            found->second.lastUsed=frame;
-            return found->second.view.Get();
-        }
-        // Retain at most 32 compressed mip chains (under 43 MiB at BC3).
-        if(finishes.size()>=32) {
-            auto old=std::min_element(finishes.begin(),finishes.end(),[](const auto& a,const auto& b){
-                return a.second.lastUsed<b.second.lastUsed;
-            });
-            if(old->second.lastUsed==frame)return nullptr;
-            finishes.erase(old);
-        }
-        auto& slot=finishes[path];slot.lastUsed=frame;
-        const auto texture=itemTexture(path);
-        if(texture.mips.empty())return nullptr;
-        std::vector<D3D11_SUBRESOURCE_DATA> initial;
-        for(const auto& mip:texture.mips)initial.push_back({mip.blocks.data(),mip.pitch,0});
-        D3D11_TEXTURE2D_DESC d{};
-        d.Width=texture.mips.front().width;d.Height=texture.mips.front().height;
-        d.MipLevels=UINT(initial.size());d.SampleDesc.Count=d.ArraySize=1;
-        d.Format=texture.dxt==1?DXGI_FORMAT_BC1_UNORM:texture.dxt==3?DXGI_FORMAT_BC2_UNORM:DXGI_FORMAT_BC3_UNORM;
-        d.Usage=D3D11_USAGE_IMMUTABLE;d.BindFlags=D3D11_BIND_SHADER_RESOURCE;
-        ComPtr<ID3D11Texture2D> tex;
-        if(FAILED(device->CreateTexture2D(&d,initial.data(),&tex)) ||
-           FAILED(device->CreateShaderResourceView(tex.Get(),nullptr,&slot.view)))return nullptr;
-        return slot.view.Get();
+
+    // Art which is still being painted for the first time has no image yet.
+    bool live(const Capture& capture) const {
+        return capture.touched == frame && capture.image.texture;
     }
-    void ensure(Capture& c,UINT w,UINT h,bool artworkTexture=false) {
-        if(c.texture && c.width==w && c.height==h) return;
-        if(!w||!h||w>16384||h>16384) throw std::runtime_error("Invalid live GUI surface dimensions");
-        c={};c.width=w;c.height=h;
-        D3D11_TEXTURE2D_DESC desc{};desc.Width=w;desc.Height=h;desc.MipLevels=desc.ArraySize=1;desc.SampleDesc.Count=1;desc.Format=DXGI_FORMAT_R8G8B8A8_UNORM;desc.BindFlags=D3D11_BIND_RENDER_TARGET|D3D11_BIND_SHADER_RESOURCE;
-        if(artworkTexture){desc.MipLevels=0;desc.MiscFlags=D3D11_RESOURCE_MISC_GENERATE_MIPS;}
-        check(device->CreateTexture2D(&desc,nullptr,&c.texture),"Live GUI texture");check(device->CreateRenderTargetView(c.texture.Get(),nullptr,&c.target),"Live GUI RTV");check(device->CreateShaderResourceView(c.texture.Get(),nullptr,&c.source),"Live GUI SRV");
+
+    bool ready(uint64_t id) const {
+        const auto found = captures.find(id);
+        return found != captures.end() && live(found->second);
+    }
+
+    void create(Image& image, UINT width, UINT height, bool mipmaps) {
+        if (image.texture && image.width == width && image.height == height)
+            return;
+        constexpr UINT largest = D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION;
+        if (!width || !height || width > largest || height > largest)
+            throw std::runtime_error("Invalid live GUI surface dimensions");
+        image = {};
+        image.width = width;
+        image.height = height;
+        D3D11_TEXTURE2D_DESC desc{};
+        desc.Width = width;
+        desc.Height = height;
+        desc.ArraySize = desc.SampleDesc.Count = 1;
+        desc.MipLevels = mipmaps ? 0 : 1;
+        desc.MiscFlags = mipmaps ? D3D11_RESOURCE_MISC_GENERATE_MIPS : 0;
+        desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        desc.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+        check(device->CreateTexture2D(&desc, nullptr, &image.texture), "Live GUI texture");
+        check(device->CreateRenderTargetView(image.texture.Get(), nullptr, &image.target),
+            "Live GUI RTV");
+        check(device->CreateShaderResourceView(image.texture.Get(), nullptr, &image.source),
+            "Live GUI SRV");
+    }
+
+    // Makes room for one more surface by dropping the one unused the longest.
+    void limitCaptures() {
+        constexpr size_t most = 28;
+        if (captures.count(selected) || captures.size() < most)
+            return;
+        const auto oldest = std::min_element(captures.begin(), captures.end(),
+            [](const auto& a, const auto& b) { return a.second.touched < b.second.touched; });
+        if (oldest->second.touched == frame)
+            throw std::runtime_error("Too many live native GUI surfaces");
+        captures.erase(oldest);
+    }
+
+    // Shows the latest finished art, while newer art may still be painted.
+    void paint(uint64_t id, const WristState& art) {
+        auto& capture = captures[id];
+        capture.touched = frame;
+        if (!capture.painting.busy() && capture.art != art)
+            capture.painting.start(work, [art] { return Painting{art, paintWrist(art)}; });
+        auto painted = capture.painting.take();
+        if (!painted)
+            return;
+        auto& image = capture.image;
+        create(image, artWidth(painted->art), artHeight(painted->art), true);
+        context->UpdateSubresource(
+            image.texture.Get(), 0, nullptr, painted->pixels.data(), image.width * 4, 0);
+        context->GenerateMips(image.source.Get());
+        capture.art = std::move(painted->art);
+    }
+
+    void openOutput(ID3D11Texture2D* eyes) {
+        if (output.color) {
+            context->ClearDepthStencilView(output.depth.Get(), D3D11_CLEAR_DEPTH, 1, 0);
+            return;
+        }
+        D3D11_TEXTURE2D_DESC desc{};
+        eyes->GetDesc(&desc);
+        if (desc.ArraySize != 2 || desc.SampleDesc.Count != 1)
+            throw std::runtime_error("GUI composite requires two final eye layers");
+        EyeOutput opened;
+        opened.texture = eyes;
+        opened.width = desc.Width;
+        opened.height = desc.Height;
+        check(
+            device->CreateRenderTargetView(eyes, nullptr, &opened.color), "Final eye panel target");
+        desc.Format = DXGI_FORMAT_D32_FLOAT;
+        desc.BindFlags = D3D11_BIND_DEPTH_STENCIL;
+        desc.MiscFlags = 0;
+        desc.CPUAccessFlags = 0;
+        desc.Usage = D3D11_USAGE_DEFAULT;
+        ComPtr<ID3D11Texture2D> depth;
+        check(device->CreateTexture2D(&desc, nullptr, &depth), "Final eye panel depth");
+        check(device->CreateDepthStencilView(depth.Get(), nullptr, &opened.depth),
+            "Final eye panel DSV");
+        output = std::move(opened);
+        context->ClearDepthStencilView(output.depth.Get(), D3D11_CLEAR_DEPTH, 1, 0);
+    }
+
+    PanelConstants eyeConstants(const Mat4 (&eyeVP)[2], const UiArms* arms) const {
+        PanelConstants constants{};
+        for (unsigned i = 0; i < 2; ++i) {
+            constants.eyeVP[i] = eyeVP[i];
+            constants.back[i] = inverse(eyeVP[i]);
+            constants.eye[i] = eyePosition(constants.back[i]);
+        }
+        constants.reach = {1.f / output.width, 1.f / output.height, arms ? 1.f : 0.f, 0};
+        if (arms)
+            setArms(constants, *arms);
+        return constants;
+    }
+
+    static void describePanel(
+        PanelConstants& constants, const UiDraw& panel, const Capture& capture, bool sceneDepth) {
+        const auto& surface = panel.surface;
+        const auto& pointer = panel.pointer;
+        const auto& drop = surface.preview;
+        const float w = float(uiWidth(surface)), h = float(uiHeight(surface));
+        const float imageWidth = float(surface.widthPixels),
+                    imageHeight = float(surface.heightPixels);
+        const bool gear = surface.shape != Shape::Plane, book = surface.shape == Shape::Book;
+        constants.panel = inverse(view(surface.pose));
+        constants.cursor = {(float(pointer.x) - surface.cropX) / w,
+            (float(pointer.y) - surface.cropY) / h, cursorStyle(surface, pointer),
+            pointer.held ? 1.f : 0.f};
+        constants.dimensions = {surface.widthMeters, surface.heightMeters, w, h};
+        constants.crop = {surface.cropX / imageWidth, surface.cropY / imageHeight, w / imageWidth,
+            h / imageHeight};
+        constants.preview = {drop.left, drop.top, drop.right, drop.bottom};
+        if (book)
+            constants.tabs = {float(pointer.tab), capture.art ? float(1 + capture.art->page) : 0};
+        // The relief on the map is shaded in ink already.
+        constants.reach.w = surface.shape == Shape::Map ? 1.f : 0.f;
+        constants.mode = {drop.mode, 0, sceneDepth && gear ? 1.f : 0.f, 0};
+        // Worn on the arm, it stays part of the scenery around it.
+        if (surface.shape == Shape::Bracer)
+            constants.reach.z = 0;
+    }
+
+    const GearBuffer& gearBuffer(const UiSurface& surface) {
+        const auto& vertices = surface.mesh ? *surface.mesh : gearMesh(surface.shape);
+        auto& buffer = gear[&vertices];
+        buffer.drawn = frame;
+        if (buffer.vertices || vertices.empty())
+            return buffer;
+        buffer.custom = surface.mesh;
+        buffer.count = UINT(vertices.size());
+        D3D11_BUFFER_DESC desc{};
+        desc.ByteWidth = sizeof(GearVertex) * buffer.count;
+        desc.Usage = D3D11_USAGE_IMMUTABLE;
+        desc.BindFlags = D3D11_BIND_VERTEX_BUFFER;
+        const D3D11_SUBRESOURCE_DATA data{vertices.data(), 0, 0};
+        check(device->CreateBuffer(&desc, &data, &buffer.vertices), "Gear mesh");
+        return buffer;
+    }
+
+    void bindOutputs(Pass pass) {
+        const bool color = pass == Pass::Color;
+        context->OMSetRenderTargets(
+            color ? 1 : 0, color ? output.color.GetAddressOf() : nullptr, output.depth.Get());
+        context->OMSetDepthStencilState(
+            color ? pipeline.matchDepth.Get() : pipeline.writeDepth.Get(), 0);
+    }
+
+    // The state which is the same for every panel. Follows bindOutputs, which
+    // unbinds the eyes wherever the game still reads them.
+    void bindPipeline(ID3D11ShaderResourceView* sceneDepth) {
+        const D3D11_VIEWPORT viewport{0, 0, float(output.width), float(output.height), 0, 1};
+        context->OMSetBlendState(pipeline.compositeBlend.Get(), nullptr, everySample);
+        context->RSSetViewports(1, &viewport);
+        context->RSSetState(pipeline.raster.Get());
+        context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        context->GSSetShader(pipeline.bothEyes.Get(), nullptr, 0);
+        context->HSSetShader(nullptr, nullptr, 0);
+        context->DSSetShader(nullptr, nullptr, 0);
+        const auto constants = pipeline.constants.GetAddressOf();
+        context->VSSetConstantBuffers(0, 1, constants);
+        context->GSSetConstantBuffers(0, 1, constants);
+        context->PSSetConstantBuffers(0, 1, constants);
+        context->PSSetSamplers(0, 1, pipeline.sampler.GetAddressOf());
+        context->PSSetShaderResources(SceneSlot, 1, &sceneDepth);
+    }
+
+    void upload(const PanelConstants& constants) {
+        context->UpdateSubresource(pipeline.constants.Get(), 0, nullptr, &constants, 0, 0);
+    }
+
+    void drawPlane(const Capture& capture, const PanelConstants& constants, Pass pass) {
+        upload(constants);
+        context->IASetInputLayout(nullptr);
+        context->VSSetShader(pipeline.planeVertex.Get(), nullptr, 0);
+        context->PSSetShader(pass == Pass::Color ? pipeline.surface.Get() : nullptr, nullptr, 0);
+        context->PSSetShaderResources(ImageSlot, 1, capture.image.source.GetAddressOf());
+        context->Draw(6, 0);
+    }
+
+    void drawGear(
+        const UiSurface& surface, const Capture& capture, PanelConstants& constants, Pass pass) {
+        const auto& buffer = gearBuffer(surface);
+        if (!buffer.count)
+            return;
+        if (const auto* baked = finishes.gear(surface.shape)) {
+            constants.mode.w = 1;
+            ID3D11ShaderResourceView* views[] = {baked->colour.Get(), baked->surface.Get()};
+            context->PSSetShaderResources(BakedSlot, 2, views);
+        }
+        upload(constants);
+        const UINT stride = sizeof(GearVertex), offset = 0;
+        context->IASetVertexBuffers(0, 1, buffer.vertices.GetAddressOf(), &stride, &offset);
+        context->IASetInputLayout(pipeline.gearLayout.Get());
+        context->VSSetShader(pipeline.gearVertex.Get(), nullptr, 0);
+        context->PSSetShader(pipeline.surface.Get(), nullptr, 0);
+        context->PSSetShaderResources(ImageSlot, 1, capture.image.source.GetAddressOf());
+        // The prepass and controller use the single unsplit mesh. Only colour
+        // rendering needs a resource change between differently finished goods.
+        if (pass == Pass::Color && surface.finishes)
+            drawGoods(*surface.finishes, buffer.count, constants);
+        else
+            context->Draw(buffer.count, 0);
+    }
+
+    // Draws the vertices in order, each span of them with its own texture.
+    void drawGoods(const std::vector<ItemFinish>& spans, UINT count, PanelConstants& constants) {
+        UINT drawn = 0;
+        auto drawTo = [&](UINT end, ID3D11ShaderResourceView* texture) {
+            if (drawn >= end)
+                return;
+            const float textured = texture ? 1.f : 0.f;
+            if (constants.mode.y != textured) {
+                constants.mode.y = textured;
+                upload(constants);
+            }
+            context->PSSetShaderResources(ItemSlot, 1, &texture);
+            context->Draw(end - drawn, drawn);
+            drawn = end;
+        };
+        for (const auto& span : spans) {
+            if (span.first < drawn || span.first > count || span.count > count - span.first)
+                continue;
+            if (const auto texture = finishes.item(span.diffuse, frame)) {
+                drawTo(span.first, nullptr);
+                drawTo(span.first + span.count, texture);
+            }
+        }
+        drawTo(count, nullptr);
+    }
+
+    void drawPanel(const UiDraw& panel, const PanelConstants& eyes, bool sceneDepth, Pass pass) {
+        const auto& capture = captures.at(panel.surface.captureId);
+        PanelConstants constants = eyes;
+        constants.eye[0].w = pass == Pass::Visibility ? 1.f : 0.f;
+        describePanel(constants, panel, capture, sceneDepth);
+        if (panel.surface.shape == Shape::Plane)
+            drawPlane(capture, constants, pass);
+        else
+            drawGear(panel.surface, capture, constants, pass);
     }
 };
-UiRenderer::UiRenderer(ID3D11Device* device):impl_(std::make_unique<Impl>(device)){}
-UiRenderer::~UiRenderer()=default;
-void UiRenderer::beginFrame(){auto& p=*impl_;++p.frame;p.selected=0;for(auto i=p.captures.begin();i!=p.captures.end();)if(p.frame-i->second.touched>120)i=p.captures.erase(i);else ++i;}
-void UiRenderer::reset(){auto& p=*impl_;p.output={};p.captures.clear();p.artwork.clear();p.layout.clear();p.geometry.clear();p.selected=0;}
-void UiRenderer::select(uint64_t id){impl_->selected=id;}
-bool UiRenderer::ready(uint64_t id)const{const auto& p=*impl_;if(id==UINT64_MAX){for(const auto& c:p.captures)if(c.second.touched==p.frame)return true;return false;}auto i=p.captures.find(id);return i!=p.captures.end() && i->second.touched==p.frame;}
-void UiRenderer::draw(void (*invoke)(void*),void* argument) {
-    auto& p=*impl_;SavedState state(p.context.Get(),false);
-    if(!p.captures.count(p.selected) && p.captures.size()>=27) {
-        auto oldest=p.captures.end();for(auto i=p.captures.begin();i!=p.captures.end();++i)if(i->second.touched!=p.frame && (oldest==p.captures.end()||i->second.touched<oldest->second.touched))oldest=i;
-        if(oldest==p.captures.end())throw std::runtime_error("Too many live native GUI surfaces");p.captures.erase(oldest);
-    }
-    auto& capture=p.captures[p.selected];
-    if(!state.rt[0]) throw std::runtime_error("MyGUI draw has no render target");
-    ComPtr<ID3D11Resource> resource;state.rt[0]->GetResource(&resource);ComPtr<ID3D11Texture2D> texture;check(resource.As(&texture),"GUI destination is not 2D");D3D11_TEXTURE2D_DESC desc{};texture->GetDesc(&desc);p.ensure(capture,desc.Width,desc.Height);
-    if(capture.touched!=p.frame) {const float clear[4]{};p.context->ClearRenderTargetView(capture.target.Get(),clear);}
-    auto target=capture.target.Get();p.context->OMSetRenderTargets(1,&target,nullptr);p.context->OMSetBlendState(p.captureBlend.Get(),nullptr,0xffffffff);p.context->OMSetDepthStencilState(p.depth.Get(),0);
-    invoke(argument);capture.touched=p.frame;
+
+UiRenderer::UiRenderer(ID3D11Device* device, std::launch work)
+    : impl_(std::make_unique<Impl>(device, work)) {}
+
+UiRenderer::~UiRenderer() = default;
+
+void UiRenderer::beginFrame() {
+    constexpr uint64_t idleFrames = 120;
+    auto& p = *impl_;
+    ++p.frame;
+    p.selected = 0;
+    for (auto i = p.captures.begin(); i != p.captures.end();)
+        if (p.frame - i->second.touched > idleFrames)
+            i = p.captures.erase(i);
+        else
+            ++i;
+    // A bag repacked while it is open makes a new mesh each time.
+    constexpr uint64_t idleMesh = 2;
+    for (auto i = p.gear.begin(); i != p.gear.end();)
+        if (i->second.custom && p.frame - i->second.drawn > idleMesh)
+            i = p.gear.erase(i);
+        else
+            ++i;
 }
-void UiRenderer::composite(ID3D11Texture2D* eyes,const Mat4 (&eyeVP)[2],const UiSurface& surface,const UiPointerResult& pointer) {
-    composite(eyes,eyeVP,std::vector<UiDraw>{{surface,pointer}});
+
+void UiRenderer::reset() {
+    auto& p = *impl_;
+    p.output = {};
+    p.captures.clear();
+    p.gear.clear();
+    p.selected = 0;
 }
-void UiRenderer::composite(ID3D11Texture2D* eyes,const Mat4 (&eyeVP)[2],const std::vector<UiDraw>& panels,
-                           ID3D11ShaderResourceView* sceneDepth,const UiArms* arms) {
-    auto& p=*impl_;
-    for(const auto& panel:panels)if(panel.wrist && uiSurfaceValid(panel.surface)) {
-        auto& capture=p.captures[panel.surface.captureId];
-        auto& art=p.artwork[panel.surface.captureId];
-        if(!capture.texture || !(art==*panel.wrist)) {
-            const auto pixels=paintWrist(*panel.wrist);
-            const auto& a=*panel.wrist;
-            p.ensure(capture,artWidth(a),artHeight(a),true);
-            p.context->UpdateSubresource(capture.texture.Get(),0,nullptr,pixels.data(),capture.width*4,0);
-            p.context->GenerateMips(capture.source.Get());
-            art=*panel.wrist;
-        }
-        capture.touched=p.frame;
+
+void UiRenderer::select(uint64_t id) {
+    impl_->selected = id;
+}
+
+bool UiRenderer::ready() const {
+    const auto& p = *impl_;
+    return std::any_of(p.captures.begin(), p.captures.end(),
+        [&](const auto& entry) { return p.live(entry.second); });
+}
+
+bool UiRenderer::ready(uint64_t id) const {
+    return impl_->ready(id);
+}
+
+void UiRenderer::draw(void (*invoke)(void*), void* argument) {
+    auto& p = *impl_;
+    const SavedOutputs saved(p.context.Get());
+    p.limitCaptures();
+    auto& capture = p.captures[p.selected];
+    if (!saved.firstColor())
+        throw std::runtime_error("MyGUI draw has no render target");
+    ComPtr<ID3D11Resource> resource;
+    saved.firstColor()->GetResource(&resource);
+    ComPtr<ID3D11Texture2D> texture;
+    check(resource.As(&texture), "GUI destination is not 2D");
+    D3D11_TEXTURE2D_DESC desc{};
+    texture->GetDesc(&desc);
+    p.create(capture.image, desc.Width, desc.Height, false);
+    if (capture.touched != p.frame) {
+        const float clear[4]{};
+        p.context->ClearRenderTargetView(capture.image.target.Get(), clear);
     }
-    if(p.output.texture.Get()!=eyes)p.output={};
-    SavedState saved(p.context.Get(),true);
-    if(p.output.depthView)p.context->ClearDepthStencilView(p.output.depthView.Get(),D3D11_CLEAR_DEPTH,1,0);
+    p.context->OMSetRenderTargets(1, capture.image.target.GetAddressOf(), nullptr);
+    p.context->OMSetBlendState(p.pipeline.captureBlend.Get(), nullptr, everySample);
+    p.context->OMSetDepthStencilState(p.pipeline.noDepth.Get(), 0);
+    invoke(argument);
+    capture.touched = p.frame;
+}
+
+void UiRenderer::composite(ID3D11Texture2D* eyes, const Mat4 (&eyeVP)[2], const UiSurface& surface,
+    const UiPointerResult& pointer) {
+    composite(eyes, eyeVP, std::vector<UiDraw>{{surface, pointer}});
+}
+
+void UiRenderer::composite(ID3D11Texture2D* eyes, const Mat4 (&eyeVP)[2],
+    const std::vector<UiDraw>& panels, ID3D11ShaderResourceView* sceneDepth, const UiArms* arms) {
+    auto& p = *impl_;
+    for (const auto& panel : panels)
+        if (panel.wrist && uiSurfaceValid(panel.surface))
+            p.paint(panel.surface.captureId, *panel.wrist);
+    std::vector<const UiDraw*> shown;
+    for (const auto& panel : panels)
+        if (uiSurfaceValid(panel.surface) && p.ready(panel.surface.captureId))
+            shown.push_back(&panel);
+    if (p.output.texture.Get() != eyes)
+        p.output = {};
+    if (shown.empty())
+        return;
+    const SavedPipeline saved(p.context.Get());
+    p.openOutput(eyes);
+    const auto constants = p.eyeConstants(eyeVP, arms);
     // UI owns a separate depth buffer. The nearest complete panel rectangle
     // wins at each eye pixel, matching geometric input even for intersecting
     // windows. Sparse panel pixels show the world, not a clickable window
     // hidden behind them. The world itself is still traversed only once.
-    for(const auto& panel:panels)compositeOne(eyes,eyeVP,panel.surface,panel.pointer,true,sceneDepth,arms);
+    p.bindOutputs(Impl::Pass::Visibility);
+    p.bindPipeline(sceneDepth);
+    for (const auto* panel : shown)
+        p.drawPanel(*panel, constants, sceneDepth != nullptr, Impl::Pass::Visibility);
+    p.bindOutputs(Impl::Pass::Color);
     // On exactly coplanar ties the first candidate wins, as in UiSpace::input.
-    for(auto i=panels.rbegin();i!=panels.rend();++i)compositeOne(eyes,eyeVP,i->surface,i->pointer,false,sceneDepth,arms);
+    for (auto i = shown.rbegin(); i != shown.rend(); ++i)
+        p.drawPanel(**i, constants, sceneDepth != nullptr, Impl::Pass::Color);
 }
-void UiRenderer::compositeOne(ID3D11Texture2D* eyes,const Mat4 (&eyeVP)[2],const UiSurface& surface,const UiPointerResult& pointer,
-                              bool depthOnly,ID3D11ShaderResourceView* sceneDepth,const UiArms* arms) {
-    auto& p=*impl_;if(!ready(surface.captureId) || !uiSurfaceValid(surface)) return;
-    auto& capture=p.captures.at(surface.captureId);
-    auto& output=p.output;if(output.texture.Get()!=eyes)output={};D3D11_TEXTURE2D_DESC desc{};eyes->GetDesc(&desc);
-    if(desc.ArraySize!=2 || desc.SampleDesc.Count!=1) throw std::runtime_error("GUI composite requires two final eye layers");
-    if(!output.view) {
-        output.texture=eyes;check(p.device->CreateRenderTargetView(eyes,nullptr,&output.view),"Final eye panel target");
-        D3D11_TEXTURE2D_DESC dd=desc;dd.Format=DXGI_FORMAT_D32_FLOAT;dd.BindFlags=D3D11_BIND_DEPTH_STENCIL;dd.MiscFlags=0;dd.CPUAccessFlags=0;dd.Usage=D3D11_USAGE_DEFAULT;
-        check(p.device->CreateTexture2D(&dd,nullptr,&output.depth),"Final eye panel depth");
-        check(p.device->CreateDepthStencilView(output.depth.Get(),nullptr,&output.depthView),"Final eye panel DSV");
-        p.context->ClearDepthStencilView(output.depthView.Get(),D3D11_CLEAR_DEPTH,1,0);
-    }
-    const float w=float(uiWidth(surface)),h=float(uiHeight(surface));
-    const bool mesh=surface.shape!=Shape::Plane;
-    // A lifted item keeps trigger capture out in the air. Only mark a
-    // destination while the tip or ray actually intersects the pack.
-    const bool showCursor=pointer.hover || (pointer.captured && surface.shape!=Shape::Pack && surface.shape!=Shape::Case);
-    const float cursor=showCursor && !pointer.tab?(mesh?2.f:1.f):(mesh?-1.f:0.f);
-    Constants constants{{eyeVP[0],eyeVP[1]},inverse(view(surface.pose)),{(float(pointer.x)-surface.cropX)/w,(float(pointer.y)-surface.cropY)/h,cursor,pointer.held?1.f:0.f},{surface.widthMeters,surface.heightMeters,w,h},{float(surface.cropX)/surface.widthPixels,float(surface.cropY)/surface.heightPixels,w/surface.widthPixels,h/surface.heightPixels}};
-    const auto& t=surface.taper;
-    constants.taper[0]=t.center.x;constants.taper[1]=t.center.y;constants.taper[2]=t.center.z;
-    constants.slope[0]=t.slope.x;constants.slope[1]=t.slope.y;constants.slope[2]=t.slope.z;
-    if(surface.shape==Shape::Book) {
-        constants.taper[3]=float(pointer.tab);
-        const auto art=p.artwork.find(surface.captureId);
-        if(art!=p.artwork.end())constants.slope[3]=float(1+art->second.page);
-    }
-    const auto& rect=surface.preview;
-    constants.preview[0]=rect.left;constants.preview[1]=rect.top;
-    constants.preview[2]=rect.right;constants.preview[3]=rect.bottom;constants.mode[0]=rect.mode;
-    constants.mode[2]=(sceneDepth && mesh)?1.f:0.f;
-    constants.eye[0][3]=depthOnly?1.f:0.f;
-    const auto* finish=mesh?p.gearTextures(surface.shape):nullptr;
-    constants.mode[3]=!finish?0.f:surface.shape==Shape::LeftCuff?-1.f:1.f;
-    for(unsigned i=0;i<2;++i) {
-        // Each eye is where its projection collapses: clip (0,0,1,0).
-        const auto back=inverse(eyeVP[i]);
-        constants.back[i]=back;
-        const float depth=back.m[3][2];
-        for(unsigned j=0;j<3;++j)constants.eye[i][j]=std::abs(depth)>1.e-9f?back.m[j][2]/depth:0.f;
-    }
-    constants.reach[0]=1.f/desc.Width;constants.reach[1]=1.f/desc.Height;
-    // A cuff is worn on the arm and stays part of the scenery around it.
-    constants.reach[2]=arms && surface.shape!=Shape::LeftCuff && surface.shape!=Shape::RightCuff?1.f:0.f;
-    if(arms)for(unsigned i=0;i<3;++i)if(arms->arm[i].valid) {
-        const auto& a=arms->arm[i];
-        const Vec3 joints[]={a.elbow,a.wrist,a.tip};
-        for(unsigned j=0;j<3;++j) {
-            float* to=constants.arm[i*3+j];
-            to[0]=joints[j].x;to[1]=joints[j].y;to[2]=joints[j].z;to[3]=j==1?.10f:j?0.f:i==2?.08f:.075f;
-        }
-    }
-    p.context->UpdateSubresource(p.constants.Get(),0,nullptr,&constants,0,0);
-    auto target=output.view.Get();p.context->OMSetRenderTargets(depthOnly?0:1,depthOnly?nullptr:&target,output.depthView.Get());p.context->OMSetBlendState(p.compositeBlend.Get(),nullptr,0xffffffff);p.context->OMSetDepthStencilState(depthOnly?p.panelDepthWrite.Get():p.panelDepthRead.Get(),0);
-    D3D11_VIEWPORT viewport{0,0,float(desc.Width),float(desc.Height),0,1};p.context->RSSetViewports(1,&viewport);p.context->RSSetState(p.raster.Get());
-    UINT count=6;
-    if(mesh) {
-        auto& buffer=p.geometry[surface.shape];
-        if(surface.mesh && p.layout[surface.shape]!=surface.mesh) {
-            buffer.Reset();p.layout[surface.shape]=surface.mesh;
-        }
-        const auto& vertices=surface.mesh?*surface.mesh:gearMesh(surface.shape);
-        if(vertices.empty())return;
-        count=UINT(vertices.size());
-        UINT stride=sizeof(GearVertex),offset=0;
-        if(!buffer) {
-            D3D11_BUFFER_DESC bd{};bd.ByteWidth=stride*count;bd.Usage=D3D11_USAGE_IMMUTABLE;bd.BindFlags=D3D11_BIND_VERTEX_BUFFER;
-            D3D11_SUBRESOURCE_DATA data{vertices.data(),0,0};
-            check(p.device->CreateBuffer(&bd,&data,&buffer),"Gear mesh");
-        }
-        auto vb=buffer.Get();p.context->IASetVertexBuffers(0,1,&vb,&stride,&offset);
-    }
-    p.context->IASetInputLayout(mesh?p.gearLayout.Get():nullptr);p.context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-    p.context->VSSetShader(mesh?p.gearVS.Get():p.vs.Get(),nullptr,0);p.context->GSSetShader(p.gs.Get(),nullptr,0);p.context->PSSetShader((depthOnly && !mesh)?nullptr:p.ps.Get(),nullptr,0);p.context->HSSetShader(nullptr,nullptr,0);p.context->DSSetShader(nullptr,nullptr,0);
-    auto cb=p.constants.Get();p.context->VSSetConstantBuffers(0,1,&cb);p.context->GSSetConstantBuffers(0,1,&cb);p.context->PSSetConstantBuffers(0,1,&cb);
-    auto source=capture.source.Get();auto sampler=p.sampler.Get();p.context->PSSetShaderResources(0,1,&source);p.context->PSSetSamplers(0,1,&sampler);
-    if(!depthOnly || mesh)p.context->PSSetShaderResources(2,1,&sceneDepth);
-    if(finish) {
-        ID3D11ShaderResourceView* views[]={finish->colour.Get(),finish->surface.Get()};
-        p.context->PSSetShaderResources(3,2,views);
-    }
-    // The prepass and controller use the single unsplit mesh. Only colour
-    // rendering needs a resource change between differently finished goods.
-    auto art=p.artwork.find(surface.captureId);
-    unsigned first=0;
-    if(!depthOnly && (surface.shape==Shape::Pack || surface.shape==Shape::Case || surface.shape==Shape::Item) &&
-       art!=p.artwork.end() && art->second.lining) {
-        const auto& lining=*art->second.lining;
-        auto draw=[&](unsigned end,ID3D11ShaderResourceView* view) {
-            if(first>=end)return;
-            const float textured=view?1.f:0.f;
-            if(constants.mode[1]!=textured) {
-                constants.mode[1]=textured;
-                p.context->UpdateSubresource(p.constants.Get(),0,nullptr,&constants,0,0);
-            }
-            p.context->PSSetShaderResources(1,1,&view);
-            p.context->Draw(end-first,first);first=end;
-        };
-        const auto& spans=surface.shape==Shape::Item?lining.looseFinishes:lining.finishes;
-        for(const auto& span:spans) {
-            if(span.first<first || span.first>count || span.count>count-span.first)continue;
-            if(auto view=p.itemFinish(span.diffuse)) {
-                draw(span.first,nullptr);
-                draw(span.first+span.count,view);
-            }
-        }
-        draw(count,nullptr);
-    } else p.context->Draw(count,0);
-}
-}
+} // namespace okvr

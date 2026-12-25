@@ -53,7 +53,7 @@ The audit reads local material programs, compiles them and creates transformed s
 ## Design and reference analysis
 
 - [Reference feature map](docs/reference-feature-map.md): weapons, hands, locomotion, dialogue, VR pointer/dragging, UI recovery, haptics, settings and evidence limits.
-- [Spatial UI](docs/spatial-ui.md): left-forearm HUD, independently movable native windows, pointer ownership and current verification limits.
+- [Spatial UI](docs/spatial-ui.md): left-forearm HUD, field journal, leading a squad, the campaign map, packing and trading by hand, movable native windows and current verification limits.
 - [Rendering contract](docs/rendering-contract.md): one stereo traversal, GPU-owned images and the remaining Kenshi integration.
 - [Acceptance matrix](docs/acceptance.md): all weapon families, GUI, menus and the requested single-eye video; game acceptance remains unproven.
 - [Development setup and manual evidence](docs/development.md): build the VC100 adapter and collect the next renderer observations manually.
@@ -61,8 +61,9 @@ The audit reads local material programs, compiles them and creates transformed s
 
 The original DLLs/configuration in the workspace are reference inputs and ignored by Git. They are not linked, redistributed, or relabeled as our source. Analysis produces neutral behavioral contracts; implementation uses those contracts and public APIs. Equipped items retain the game's meshes, materials, metadata and native damage/ammunition rules. Stock bones drive the hand and attachment implementation; all weapon families, races, clothing and modded variants still require runtime and visual verification. Turrets remain unfinished.
 
-The [spatial controls](docs/spatial-ui.md) include fitted cuffs on both arms,
-a field journal, and a physical backpack. Turn a forearm over to reach its keys.
+The [spatial controls](docs/spatial-ui.md) include a bracer on each arm,
+a field journal, a relief map with carved pieces for your squads, and a physical backpack.
+Turn a forearm over and its bracer swings out with your vitals and keys.
 Grip at either shoulder and pull forward to open the pack, or use X or the left
 hip gesture. Grip at the chest to pull out the book. Grip moves a loose object
 and the stick resizes it. Tap A or X while holding it to toggle carry.
@@ -72,7 +73,7 @@ Bring it to a clear space and release. Aim at Gear or Bag while holding
 an item to reach the other side without setting it down. The bag uses the
 selected character's real inventory, equipped slots, backpack cells and
 stack quantities. An invalid release leaves the item in place. The book
-has live vitals, controls for either cuff and a way to recall the workspace.
+has live vitals, controls for either bracer and a way to recall the workspace.
 The simulator checks used disposable player characters. Physical headset
 comfort, all equipment combinations and native menu coverage remain open.
 

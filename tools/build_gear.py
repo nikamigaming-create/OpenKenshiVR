@@ -20,9 +20,9 @@ import numpy as np
 from PIL import Image
 
 ROOT = Path(__file__).resolve().parents[1]
-ASSETS = ('book', 'slate', 'cuff', 'pack', 'case')
+ASSETS = ('book', 'slate', 'bracer', 'pack', 'case', 'map')
 # Mesh Y is stored in units of panel height, as in gear_mesh.hpp.
-ASPECT = {'book': 1440 / 960, 'slate': 1400 / 980, 'cuff': 2.25, 'pack': 1600 / 1120, 'case': 1600 / 1120}
+ASPECT = {'book': 1440 / 960, 'slate': 1400 / 980, 'bracer': 2.25, 'pack': 1600 / 1120, 'case': 1600 / 1120, 'map': 1600 / 1120}
 MAGIC = b'OKG1'
 
 
@@ -57,8 +57,6 @@ def morton(points):
 def tag(name):
     if name == 'live':
         return 0
-    if name == 'skin':
-        return 1
     if name.startswith('tab') and name[3:].isdigit():
         return 240 + int(name[3:])
     return 247

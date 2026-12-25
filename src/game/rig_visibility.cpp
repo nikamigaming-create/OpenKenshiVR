@@ -6,8 +6,6 @@
 #define NOMINMAX
 #include <windows.h>
 #include <float.h>
-#include <algorithm>
-#include <cstdio>
 #include <map>
 #include <stdexcept>
 #include <ogre/OgreEntity.h>
@@ -18,145 +16,226 @@
 #include <ogre/OgreHardwareBufferManager.h>
 #include "rig_visibility.hpp"
 #include "rig_visibility_math.hpp"
+#include "host.hpp"
+#include "rig_mesh_reader.hpp"
+#include "rig_ogre_exports.hpp"
+
 namespace okvr_game {
 namespace {
-void (*note)(const char*)=0;
-Ogre::HardwareIndexBuffer::IndexType (*indexType)(const Ogre::HardwareIndexBuffer*)=0;
-size_t (*indexCount)(const Ogre::HardwareIndexBuffer*)=0;
-struct Source {Ogre::MeshPtr mesh;std::vector<unsigned short> visibleBones;};
+const size_t mostFilters = 128;
+const size_t mostVertices = 1000000, mostIndices = 6000000;
+
+struct EyePart {
+    Ogre::SubEntity* entity;
+    Ogre::MeshPtr mesh;
+};
+
 struct Filter {
     Ogre::MeshPtr mesh;
     Ogre::HardwareIndexBufferSharedPtr original;
     Ogre::IndexData* indices;
     bool valid;
-    Filter():indices(0),valid(false){}
-    ~Filter(){delete indices;}
+
+    Filter(const Ogre::MeshPtr& sourceMesh, const Ogre::HardwareIndexBufferSharedPtr& buffer)
+        : mesh(sourceMesh), original(buffer), indices(0), valid(false) {}
+
+    ~Filter() { delete indices; }
+
+private:
+    Filter(const Filter&);
+    Filter& operator=(const Filter&);
 };
+
 struct Key {
-    Ogre::SubMesh* mesh;Ogre::HardwareIndexBuffer* buffer;
-    size_t start,count,vertexStart,vertices;
-    bool operator<(const Key& b)const {
-        if(mesh!=b.mesh)return std::less<Ogre::SubMesh*>()(mesh,b.mesh);
-        if(buffer!=b.buffer)return std::less<Ogre::HardwareIndexBuffer*>()(buffer,b.buffer);
-        if(start!=b.start)return start<b.start;if(count!=b.count)return count<b.count;
-        if(vertexStart!=b.vertexStart)return vertexStart<b.vertexStart;return vertices<b.vertices;
+    Ogre::SubMesh* mesh;
+    Ogre::HardwareIndexBuffer* buffer;
+    size_t start, count, vertexStart, vertices;
+
+    bool operator<(const Key& b) const {
+        if (mesh != b.mesh)
+            return std::less<Ogre::SubMesh*>()(mesh, b.mesh);
+        if (buffer != b.buffer)
+            return std::less<Ogre::HardwareIndexBuffer*>()(buffer, b.buffer);
+        if (start != b.start)
+            return start < b.start;
+        if (count != b.count)
+            return count < b.count;
+        if (vertexStart != b.vertexStart)
+            return vertexStart < b.vertexStart;
+        return vertices < b.vertices;
     }
 };
-std::map<Ogre::SubEntity*,Source> sources;
-std::map<Key,Filter*> filters;
-std::vector<Ogre::SubEntity*> drawStack;
-Ogre::SubEntity* current=0;
-bool enabled=false;
 
-void buildFilter(const Source& source,Ogre::SubMesh* mesh,const Ogre::RenderOperation& operation,Filter& result) {
-    const Ogre::IndexData& original=*operation.indexData;
-    const size_t vertices=operation.vertexData->vertexCount;
-    const size_t firstVertex=operation.vertexData->vertexStart;
-    if(!vertices || vertices>1000000 || firstVertex>1000000 || original.indexCount%3 ||
-       original.indexCount>6000000 || original.indexStart>indexCount(original.indexBuffer.getPointer()) ||
-       original.indexCount>indexCount(original.indexBuffer.getPointer())-original.indexStart)
-        throw std::runtime_error("Unsupported native vertex/index range");
-    std::vector<float> visible(firstVertex+vertices,0),total(firstVertex+vertices,0);
+typedef std::map<const Ogre::Renderable*, EyePart> EyeParts;
+typedef std::map<Key, Filter*> Filters;
+
+RigEyeBones eyeBones;
+EyeParts eyeParts;
+Filters filters;
+// The part being drawn, or null outside the selected character's eye draws.
+const EyePart* current = 0;
+std::vector<const EyePart*> outerDraws;
+
+struct VertexSkin {
+    float visible, total;
+
+    VertexSkin() : visible(0), total(0) {}
+};
+
+std::vector<VertexSkin> readVisibleSkin(Ogre::Mesh& mesh, Ogre::SubMesh& submesh, size_t vertices) {
+    std::vector<VertexSkin> skin(vertices);
     // Both container accessors are engine exports. The shared-geometry flag is
     // the public SubMesh field, verified against this build's render operation.
-    Ogre::SubMesh::BoneAssignmentIterator assignments=mesh->useSharedVertices?
-        source.mesh->getBoneAssignmentIterator():mesh->getBoneAssignmentIterator();
-    size_t assignmentCount=0;
-    while(assignments.hasMoreElements()) {
-        const Ogre::VertexBoneAssignment a=assignments.getNext();
-        if(++assignmentCount>visible.size()*16 || a.vertexIndex>=visible.size() || !_finite(a.weight) || a.weight<0)
+    Ogre::SubMesh::BoneAssignmentIterator assignments = skinAssignments(mesh, submesh);
+    size_t count = 0;
+    while (assignments.hasMoreElements()) {
+        const Ogre::VertexBoneAssignment a = assignments.getNext();
+        if (++count > vertices * 16 || a.vertexIndex >= vertices || !_finite(a.weight)
+            || a.weight < 0)
             throw std::runtime_error("Unsupported native bone assignments");
-        total[a.vertexIndex]+=a.weight;
-        if(std::find(source.visibleBones.begin(),source.visibleBones.end(),a.boneIndex)!=source.visibleBones.end())visible[a.vertexIndex]+=a.weight;
+        skin[a.vertexIndex].total += a.weight;
+        if (a.boneIndex < eyeBones.size() && eyeBones[a.boneIndex])
+            skin[a.vertexIndex].visible += a.weight;
     }
-    if(!assignmentCount)throw std::runtime_error("Native mesh has no retained bone assignments");
-    std::vector<unsigned> indices(original.indexCount);
-    const Ogre::HardwareIndexBuffer::IndexType type=indexType(original.indexBuffer.getPointer());
-    if(type==Ogre::HardwareIndexBuffer::IT_16BIT) {
-        std::vector<unsigned short> packed(original.indexCount);
-        original.indexBuffer->readData(original.indexStart*2,packed.size()*2,&packed[0]);
-        std::copy(packed.begin(),packed.end(),indices.begin());
-    } else if(type==Ogre::HardwareIndexBuffer::IT_32BIT) {
-        original.indexBuffer->readData(original.indexStart*4,indices.size()*4,&indices[0]);
-    } else throw std::runtime_error("Unsupported native index format");
-    std::vector<unsigned> kept;kept.reserve(indices.size());
-    for(size_t i=0;i<indices.size();i+=3) {
-        bool visibleTriangle=true;
-        for(unsigned j=0;j<3;++j) {
-            const size_t vertex=firstVertex+indices[i+j];
-            if(vertex>=visible.size() || total[vertex]<=0)throw std::runtime_error("Native index has no skin assignment");
-            // Exclude head-blended corners without cutting the shoulder,
-            // torso or pelvis bridges out of the owned body/clothing mesh.
-            if(!eyeSkinCornerVisible(visible[vertex],total[vertex]))visibleTriangle=false;
+    if (!count)
+        throw std::runtime_error("Native mesh has no retained bone assignments");
+    return skin;
+}
+
+// Exclude head-blended corners without cutting the shoulder, torso or pelvis
+// bridges out of the owned body/clothing mesh.
+std::vector<unsigned> visibleTriangles(
+    const std::vector<unsigned>& indices, const std::vector<VertexSkin>& skin, size_t firstVertex) {
+    std::vector<unsigned> kept;
+    kept.reserve(indices.size());
+    for (size_t i = 0; i < indices.size(); i += 3) {
+        bool visible = true;
+        for (unsigned corner = 0; corner < 3; ++corner) {
+            const size_t vertex = firstVertex + indices[i + corner];
+            if (vertex >= skin.size() || skin[vertex].total <= 0)
+                throw std::runtime_error("Native index has no skin assignment");
+            visible = visible && eyeSkinCornerVisible(skin[vertex].visible, skin[vertex].total);
         }
-        if(visibleTriangle)kept.insert(kept.end(),indices.begin()+i,indices.begin()+i+3);
+        if (visible)
+            kept.insert(kept.end(), indices.begin() + i, indices.begin() + i + 3);
     }
-    result.mesh=source.mesh;result.original=original.indexBuffer;
-    result.indices=new Ogre::IndexData();result.indices->indexStart=0;result.indices->indexCount=kept.size();
-    if(!kept.empty()) {
-        result.indices->indexBuffer=Ogre::HardwareBufferManager::getSingleton().createIndexBuffer(
-            Ogre::HardwareIndexBuffer::IT_32BIT,kept.size(),Ogre::HardwareBuffer::HBU_STATIC_WRITE_ONLY,false);
-        result.indices->indexBuffer->writeData(0,kept.size()*4,&kept[0],true);
+    return kept;
+}
+
+Ogre::HardwareIndexBufferSharedPtr createIndexBuffer(const std::vector<unsigned>& indices) {
+    const Ogre::HardwareIndexBufferSharedPtr buffer =
+        Ogre::HardwareBufferManager::getSingleton().createIndexBuffer(
+            Ogre::HardwareIndexBuffer::IT_32BIT, indices.size(),
+            Ogre::HardwareBuffer::HBU_STATIC_WRITE_ONLY, false);
+    buffer->writeData(0, indices.size() * sizeof(indices[0]), &indices[0], true);
+    return buffer;
+}
+
+void buildFilter(Ogre::SubMesh& submesh, const Ogre::RenderOperation& operation, Filter& result) {
+    const size_t vertices = operation.vertexData->vertexCount,
+                 firstVertex = operation.vertexData->vertexStart;
+    if (!vertices || vertices > mostVertices || firstVertex > mostVertices
+        || !readableTriangles(*operation.indexData, mostIndices))
+        throw std::runtime_error("Unsupported native vertex/index range");
+    const std::vector<VertexSkin> skin =
+        readVisibleSkin(*result.mesh, submesh, firstVertex + vertices);
+    const std::vector<unsigned> indices = readIndices(*operation.indexData),
+                                kept = visibleTriangles(indices, skin, firstVertex);
+    result.indices = new Ogre::IndexData();
+    result.indices->indexStart = 0;
+    result.indices->indexCount = kept.size();
+    // OGRE still dereferences the buffer for a zero-index operation. Retain
+    // the original buffer while drawing zero triangles.
+    result.indices->indexBuffer = kept.empty() ? result.original : createIndexBuffer(kept);
+    result.valid = true;
+    noteFormat("Rig eye mesh: %s triangles=%u/%u; full native shadow indices retained",
+        result.mesh->getName().c_str(), unsigned(kept.size() / 3), unsigned(indices.size() / 3));
+}
+
+// Null once the cache is full. A filter that cannot be built stays cached as
+// invalid. Retained mesh/buffer references prevent address reuse.
+const Filter* filterFor(
+    const EyePart& part, Ogre::SubMesh* submesh, const Ogre::RenderOperation& operation) {
+    const Key key = {submesh, operation.indexData->indexBuffer.getPointer(),
+        operation.indexData->indexStart, operation.indexData->indexCount,
+        operation.vertexData->vertexStart, operation.vertexData->vertexCount};
+    const Filters::const_iterator found = filters.find(key);
+    if (found != filters.end())
+        return found->second;
+    if (filters.size() >= mostFilters)
+        return 0;
+    Filter* filter = new Filter(part.mesh, operation.indexData->indexBuffer);
+    filters[key] = filter;
+    try {
+        buildFilter(*submesh, operation, *filter);
+    } catch (const std::exception& e) {
+        noteFormat("Rig eye mesh unavailable: %.240s", e.what());
+    } catch (...) {
+        noteFormat("Rig eye mesh unavailable: native buffer access failed");
     }
-    result.valid=true;
-    if(note) {char message[320];sprintf_s(message,"Rig eye mesh: %s triangles=%u/%u; full native shadow indices retained",source.mesh->getName().c_str(),unsigned(kept.size()/3),unsigned(indices.size()/3));note(message);}
+    return filter;
 }
+} // namespace
+
+bool initializeRigVisibility() {
+    return engine.indexType && engine.indexCount;
 }
-bool initializeRigVisibility(void (*logger)(const char*)) {
-    note=logger;HMODULE module=GetModuleHandleW(L"OgreMain_x64.dll");if(!module)return false;
-    // These SDK methods are inline with build-sensitive private offsets.
-    indexType=reinterpret_cast<Ogre::HardwareIndexBuffer::IndexType (*)(const Ogre::HardwareIndexBuffer*)>(GetProcAddress(module,"?getType@HardwareIndexBuffer@Ogre@@QEBA?AW4IndexType@12@XZ"));
-    indexCount=reinterpret_cast<size_t (*)(const Ogre::HardwareIndexBuffer*)>(GetProcAddress(module,"?getNumIndexes@HardwareIndexBuffer@Ogre@@QEBA_KXZ"));
-    return indexType && indexCount;
-}
+
 void clearRigVisibility() {
-    sources.clear();current=0;drawStack.clear();
-    for(std::map<Key,Filter*>::iterator i=filters.begin();i!=filters.end();++i)delete i->second;
+    resetRigVisibilityFrame();
+    for (Filters::iterator i = filters.begin(); i != filters.end(); ++i)
+        delete i->second;
     filters.clear();
 }
-void resetRigVisibilityFrame(bool active) {sources.clear();current=0;drawStack.clear();enabled=active;}
-void addRigVisibility(Ogre::Entity* entity,const std::vector<unsigned short>& visibleBones) {
-    if(!enabled)return;
-    Source source;source.mesh=entity->getMesh();source.visibleBones=visibleBones;
-    for(size_t i=0;i<entity->getNumSubEntities();++i)sources[entity->getSubEntity(i)]=source;
+
+void resetRigVisibilityFrame() {
+    current = 0;
+    outerDraws.clear();
+    eyeParts.clear();
 }
-unsigned beginRigVisibility(Ogre::Renderable* renderable,const Ogre::Pass* pass,bool eyeView) {
-    drawStack.push_back(current);current=0;
-    if(!enabled || !eyeView || !pass || pass->getVertexProgramName().find("Shadow")!=std::string::npos)return 0;
+
+void setRigEyeBones(const RigEyeBones& bones) {
+    eyeBones = bones;
+}
+
+void addRigVisibility(Ogre::Entity* entity) {
+    for (size_t i = 0; i < entity->getNumSubEntities(); ++i) {
+        const EyePart part = {entity->getSubEntity(i), entity->getMesh()};
+        eyeParts[part.entity] = part;
+    }
+}
+
+bool beginRigVisibility(Ogre::Renderable* renderable, const Ogre::Pass* pass, bool eyeView) {
+    outerDraws.push_back(current);
+    current = 0;
+    if (!eyeView || !pass)
+        return false;
     // Compare actual native SubEntity pointers before any downcast/dereference.
-    for(std::map<Ogre::SubEntity*,Source>::iterator i=sources.begin();i!=sources.end();++i)if(i->first==renderable) {
-        current=i->first;
-        const std::string pixel=pass->getFragmentProgramName();
-        return pixel=="Hair_FP" || pixel=="Hair_FP_HLSL"?1:0;
-    }
-    return 0;
+    const EyeParts::const_iterator found = eyeParts.find(renderable);
+    if (found == eyeParts.end() || pass->getVertexProgramName().find("Shadow") != std::string::npos)
+        return false;
+    current = &found->second;
+    const Ogre::String& pixel = pass->getFragmentProgramName();
+    return pixel == "Hair_FP" || pixel == "Hair_FP_HLSL";
 }
-void endRigVisibility(unsigned) {
-    current=drawStack.empty()?0:drawStack.back();if(!drawStack.empty())drawStack.pop_back();
+
+void endRigVisibility() {
+    current = 0;
+    if (outerDraws.empty())
+        return;
+    current = outerDraws.back();
+    outerDraws.pop_back();
 }
-void filterRigOperation(Ogre::SubEntity* entity,Ogre::RenderOperation& operation) {
-    if(entity!=current || !operation.useIndexes || !operation.indexData || !operation.vertexData ||
-       operation.operationType!=Ogre::RenderOperation::OT_TRIANGLE_LIST || operation.indexData->indexBuffer.isNull() || !operation.indexData->indexCount)return;
-    Ogre::SubMesh* mesh=entity->getSubMesh();
-    Key key={mesh,operation.indexData->indexBuffer.getPointer(),operation.indexData->indexStart,operation.indexData->indexCount,
-             operation.vertexData->vertexStart,operation.vertexData->vertexCount};
-    std::map<Key,Filter*>::iterator found=filters.find(key);
-    if(found==filters.end()) {
-        // Bounded cache. Retained mesh/buffer references prevent address reuse.
-        if(filters.size()>=128)return;
-        Filter* filtered=new Filter();
-        filtered->mesh=sources.find(entity)->second.mesh;filtered->original=operation.indexData->indexBuffer;
-        filters[key]=filtered;found=filters.find(key);
-        try {buildFilter(sources.find(entity)->second,mesh,operation,*filtered);}
-        catch(const std::exception& e){if(note){char message[320];sprintf_s(message,"Rig eye mesh unavailable: %.240s",e.what());note(message);}}
-        catch(...){if(note)note("Rig eye mesh unavailable: native buffer access failed");}
-    }
-    Filter& filtered=*found->second;
-    if(!filtered.valid)return; // Preserve native rendering on unsupported data.
-    if(!filtered.indices->indexCount) {
-        // OGRE still dereferences the buffer for a zero-index operation.
-        // Retain the original buffer while drawing zero triangles.
-        operation.indexData=filtered.indices;filtered.indices->indexBuffer=filtered.original;
-    } else operation.indexData=filtered.indices;
+
+void filterRigOperation(Ogre::SubEntity* entity, Ogre::RenderOperation& operation) {
+    if (!current || current->entity != entity || !operation.useIndexes || !operation.indexData
+        || !operation.vertexData
+        || operation.operationType != Ogre::RenderOperation::OT_TRIANGLE_LIST
+        || operation.indexData->indexBuffer.isNull() || !operation.indexData->indexCount)
+        return;
+    const Filter* filter = filterFor(*current, entity->getSubMesh(), operation);
+    // Preserve native rendering on unsupported data.
+    if (filter && filter->valid)
+        operation.indexData = filter->indices;
 }
-}
+} // namespace okvr_game

@@ -9,7 +9,7 @@ import subprocess
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
-TOP_FILES = {'.gitignore', '.gitattributes', 'CMakeLists.txt', 'LICENSE',
+TOP_FILES = {'.gitignore', '.gitattributes', '.clang-format', 'CMakeLists.txt', 'LICENSE',
              'README.md', 'THIRD_PARTY.md', 'CONTRIBUTING.md'}
 SOURCE_DIRS = {'src', 'include', 'tests', 'scripts', 'tools', 'docs', 'licenses', 'config'}
 EXTENSIONS = {'.h', '.hpp', '.c', '.cpp', '.py', '.ps1', '.cmake', '.md', '.txt', '.adoc', '.json', '.ini'}

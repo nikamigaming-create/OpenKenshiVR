@@ -1,13 +1,27 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include <vector>
-namespace Ogre {class Entity;class Renderable;class SubEntity;class Pass;class RenderOperation;}
+
+namespace Ogre {
+class Entity;
+class Renderable;
+class SubEntity;
+class Pass;
+class RenderOperation;
+} // namespace Ogre
+
 namespace okvr_game {
-bool initializeRigVisibility(void (*logger)(const char*));
+// Which bones the wearer's own eyes may see, by bone handle.
+typedef std::vector<bool> RigEyeBones;
+
+bool initializeRigVisibility();
 void clearRigVisibility();
-void addRigVisibility(Ogre::Entity* entity,const std::vector<unsigned short>& visibleBones);
-void resetRigVisibilityFrame(bool enabled);
-unsigned beginRigVisibility(Ogre::Renderable* renderable,const Ogre::Pass* pass,bool eyeView);
-void endRigVisibility(unsigned token);
-void filterRigOperation(Ogre::SubEntity* entity,Ogre::RenderOperation& operation);
-}
+// Forgets last frame's entities. Until some are added, every draw is complete.
+void resetRigVisibilityFrame();
+void setRigEyeBones(const RigEyeBones& bones);
+void addRigVisibility(Ogre::Entity* entity);
+// True when the draw must be skipped altogether.
+bool beginRigVisibility(Ogre::Renderable* renderable, const Ogre::Pass* pass, bool eyeView);
+void endRigVisibility();
+void filterRigOperation(Ogre::SubEntity* entity, Ogre::RenderOperation& operation);
+} // namespace okvr_game

@@ -11,6 +11,10 @@ decompiled implementations, compiler packages, private captures or credentials.
 Keep local reference observations in ignored `local/`; describe behavior and
 public interfaces in project documentation without copying reference code.
 
+Format C++ with `clang-format` 19 and the settings in `.clang-format`. Prefer a
+small function with a name over a comment that introduces a block, keep each file
+to one concern, and add an abstraction only when two callers already need it.
+
 Before a source change is merged:
 
 1. Explain the behavior changed and the evidence supporting it.

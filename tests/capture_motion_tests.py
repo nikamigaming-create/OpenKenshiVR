@@ -743,13 +743,12 @@ class ProvenanceTests(unittest.TestCase):
             "right": valid["left"], "left": "../outside.bmp", "abi": 8,
             "in_game": False, "loading": True,
         }
-        motion.validate_capture(valid, 7, 10, identity, 100200, previous, 100000)
+        motion.validate_capture(valid, 7, 10, identity, 100200, previous)
         for key, value in mutations.items():
             with self.subTest(key=key), self.assertRaises(RuntimeError):
-                motion.validate_capture(dict(valid, **{key: value}), 7, 10, identity, 100200, previous, 100000)
-        for tick in (99999, 100500):
-            with self.subTest(tick=tick), self.assertRaises(RuntimeError):
-                motion.validate_capture(dict(valid, capture_tick_ms=tick), 7, 10, identity, 100200, previous, 100000)
+                motion.validate_capture(dict(valid, **{key: value}), 7, 10, identity, 100200, previous)
+        with self.assertRaises(RuntimeError):
+            motion.validate_capture(dict(valid, capture_tick_ms=100500), 7, 10, identity, 100200, previous)
 
     def test_pose_comparison_handles_quaternion_sign_and_off_axis_rotation(self):
         requested = dict(x=.2, y=1.7, z=-.1, yaw=math.pi/2, pitch=0, roll=0)

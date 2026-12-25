@@ -10,7 +10,7 @@ $output=Join-Path $project 'build\Release\okvr_native_rig_tests.exe'
 $oldPath=$env:PATH;$oldInclude=$env:INCLUDE;$oldLib=$env:LIB
 try {
     $env:PATH="$vc\VC\bin\x86_amd64;$vc\VC\bin;$vc\Common7\IDE;$GamePath;$env:PATH"
-    $env:INCLUDE="$vc\VC\include;$project\.deps\v100-header-supplement;$WindowsSdk\Include;$sdk\Include;$sdk\Include\ogre"
+    $env:INCLUDE="$project\include;$vc\VC\include;$project\.deps\v100-header-supplement;$WindowsSdk\Include;$sdk\Include;$sdk\Include\ogre"
     $env:LIB="$vc\VC\lib\amd64;$WindowsSdk\Lib\x64;$sdk\Libraries\ogre"
     & "$vc\VC\bin\x86_amd64\cl.exe" /nologo /MD /O2 /EHsc /DNDEBUG /D_ITERATOR_DEBUG_LEVEL=0 "/Fo$project\build\game-adapter\native_rig_tests.obj" "/Fe$output" "$project\tests\native_rig_tests.cpp" /link /MACHINE:X64 OgreMain_x64.lib
     if($LASTEXITCODE -ne 0){throw 'Native rig test build failed'}

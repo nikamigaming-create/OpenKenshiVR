@@ -14,7 +14,7 @@ import zipfile
 from source_policy import ROOT, audit_archive, git, tracked_files
 
 MODULES = ('OpenKenshiVR.dll', 'OpenKenshiVR_Game.dll')
-GEAR = ('book.okg', 'case.okg', 'cuff.okg', 'pack.okg', 'slate.okg')
+GEAR = ('book.okg', 'bracer.okg', 'case.okg', 'map.okg', 'pack.okg', 'slate.okg')
 PINS = {
     'OpenXR-SDK': 'f2448a8797c85814aa892efc1ab8707900fbcc78',
     'minhook': 'd94c64d32ea37bc4f5ee47d580709f70c6fb6080',
@@ -46,6 +46,11 @@ def safe_name(name):
     return (bool(path.parts) and name == path.as_posix()
             and not name.startswith('/') and not any(p in {'.', '..', '.git'} for p in path.parts)
             and not any(c in name for c in ('\\', ':', '\0')))
+
+
+def regular_entry(info):
+    """False for links and other special files recorded in a ZIP."""
+    return (info.external_attr >> 16) & 0o170000 in {0, 0o100000}
 
 
 def selected_dependency(name, path):
@@ -132,11 +137,14 @@ def validate_configuration(data):
         raise ValueError('Candidate must preserve default-off stereo and no hand-curl enable')
 
 
+def inventory(files):
+    return [{'path': name, 'bytes': len(data), 'sha256': digest(data)} for name, data in sorted(files.items())]
+
+
 def write_archive(path, files, metadata, manifest_name):
     if manifest_name in files or any(not safe_name(name) for name in files):
         raise ValueError('Invalid archive inventory')
-    manifest = dict(metadata, files=[{'path': name, 'bytes': len(data), 'sha256': digest(data)}
-                                    for name, data in sorted(files.items())])
+    manifest = dict(metadata, files=inventory(files))
     with zipfile.ZipFile(path, 'x', compression=zipfile.ZIP_DEFLATED) as archive:
         for name, data in sorted(files.items()):
             archive.writestr(name, data)
@@ -151,71 +159,71 @@ def verify_archive(path, expected, metadata, manifest_name):
         if len(set(names)) != len(names) or set(names) != set(expected) | {manifest_name}:
             raise ValueError('Candidate archive inventory mismatch')
         for info in archive.infolist():
-            if not safe_name(info.filename) or info.flag_bits & 1 or (info.external_attr >> 16) & 0o170000 not in {0, 0o100000}:
+            if not safe_name(info.filename) or info.flag_bits & 1 or not regular_entry(info):
                 raise ValueError('Unsafe candidate archive entry')
         manifest = json.loads(archive.read(manifest_name))
         if any(manifest.get(key) != value for key, value in metadata.items()):
             raise ValueError('Candidate archive metadata mismatch')
-        records = manifest.get('files')
-        if not isinstance(records, list) or len(records) != len(expected):
+        if manifest.get('files') != inventory(expected):
             raise ValueError('Candidate archive manifest inventory mismatch')
-        wanted = [{'path': name, 'bytes': len(data), 'sha256': digest(data)} for name, data in sorted(expected.items())]
-        if records != wanted:
-            raise ValueError('Candidate archive manifest hashes mismatch')
         for name, data in expected.items():
             if archive.read(name) != data:
                 raise ValueError('Candidate archive content mismatch: ' + name)
 
 
-def dependency_files():
-    files, records = {}, []
-    for name, revision in PINS.items():
-        repo = ROOT / '.deps' / name
-        command = ['git', '-C', str(repo)]
-        head = subprocess.check_output(command + ['rev-parse', 'HEAD']).decode().strip()
-        dirty = subprocess.check_output(command + ['status', '--porcelain', '--untracked-files=all'])
-        if head != revision or dirty:
-            raise ValueError('Dependency is not clean at its exact pinned revision: ' + name)
-        raw = subprocess.check_output(command + ['archive', '--format=tar', revision])
-        selected = 0
-        with tarfile.open(fileobj=io.BytesIO(raw)) as archive:
-            for item in archive:
-                if item.isdir():
-                    continue
-                if not selected_dependency(name, item.name):
-                    continue
-                if not item.isfile() or item.size > 16 * 1024 * 1024:
-                    raise ValueError('Unsupported dependency source entry: ' + item.name)
-                data = archive.extractfile(item).read()
-                if not source_bytes(data):
-                    raise ValueError('Binary dependency source rejected: ' + item.name)
-                files[name + '/' + item.name] = data
-                selected += 1
-        if not selected or (name == '3Dmigoto' and selected != len(MIGOTO_FILES)):
-            raise ValueError('Incomplete selected dependency source: ' + name)
-        records.append({'name': name, 'gitCommit': revision, 'source': ORIGINS[name], 'files': selected})
+def checked_source(name, read, size, regular):
+    """The bytes of one dependency file, or an error for anything but plain source."""
+    if not regular or size > 16 * 1024 * 1024:
+        raise ValueError('Unsupported dependency source entry: ' + name)
+    data = read()
+    if not source_bytes(data):
+        raise ValueError('Binary dependency source rejected: ' + name)
+    return data
+
+
+def git_dependency(name, revision):
+    command = ['git', '-C', str(ROOT / '.deps' / name)]
+    head = subprocess.check_output(command + ['rev-parse', 'HEAD']).decode().strip()
+    dirty = subprocess.check_output(command + ['status', '--porcelain', '--untracked-files=all'])
+    if head != revision or dirty:
+        raise ValueError('Dependency is not clean at its exact pinned revision: ' + name)
+    raw = subprocess.check_output(command + ['archive', '--format=tar', revision])
+    with tarfile.open(fileobj=io.BytesIO(raw)) as archive:
+        files = {name + '/' + item.name: checked_source(item.name, archive.extractfile(item).read if item.isfile() else None,
+                                                        item.size, item.isfile())
+                 for item in archive if not item.isdir() and selected_dependency(name, item.name)}
+    if not files or (name == '3Dmigoto' and len(files) != len(MIGOTO_FILES)):
+        raise ValueError('Incomplete selected dependency source: ' + name)
+    return files
+
+
+def boost_dependency():
     package = ROOT / '.deps' / 'downloads' / 'KenshiLib_Examples_deps.zip'
     if digest(package.read_bytes()) != BOOST_PACKAGE_HASH:
         raise ValueError('Boost dependency package differs from pinned release')
     with zipfile.ZipFile(package) as outer:
         packed = outer.read('boost_1_60_0/boost.zip')
-    selected = 0
+    files = {'Boost-1.60.0/LICENSE_1_0.txt': (ROOT / 'licenses' / 'Boost.txt').read_bytes()}
     with zipfile.ZipFile(io.BytesIO(packed)) as archive:
         for item in archive.infolist():
             name = item.filename
             if item.is_dir() or not safe_name(name) or not name.startswith('boost/') or PurePosixPath(name).suffix.lower() in FORBIDDEN:
                 continue
-            if item.file_size > 16 * 1024 * 1024 or (item.external_attr >> 16) & 0o170000 not in {0, 0o100000}:
-                raise ValueError('Unsupported Boost source entry')
-            data = archive.read(item)
-            if not source_bytes(data):
-                raise ValueError('Binary Boost source rejected: ' + name)
-            files['Boost-1.60.0/' + name] = data
-            selected += 1
-    files['Boost-1.60.0/LICENSE_1_0.txt'] = (ROOT / 'licenses' / 'Boost.txt').read_bytes()
+            files['Boost-1.60.0/' + name] = checked_source(name, lambda: archive.read(item), item.file_size, regular_entry(item))
+    return files
+
+
+def dependency_files():
+    files, records = {}, []
+    for name, revision in PINS.items():
+        selected = git_dependency(name, revision)
+        files.update(selected)
+        records.append({'name': name, 'gitCommit': revision, 'source': ORIGINS[name], 'files': len(selected)})
+    boost = boost_dependency()
+    files.update(boost)
     records.append({'name': 'Boost-1.60.0', 'releaseArchiveSha256': BOOST_PACKAGE_HASH,
                     'source': 'https://github.com/BFrizzleFoShizzle/KenshiLib_Examples_deps/releases/tag/v0.1',
-                    'files': selected + 1, 'scope': 'header sources; packaged binary libraries excluded'})
+                    'files': len(boost), 'scope': 'header sources; packaged binary libraries excluded'})
     return files, records
 
 

@@ -2,9 +2,13 @@
 #pragma once
 #include <stdint.h>
 #include "okvr/game_bridge.h"
-namespace Ogre {class Camera;}
+
+namespace Ogre {
+class Camera;
+}
+
 namespace okvr_game {
 bool initializeRenderAudit(void (*scopeCallback)(const OkvrRenderScope*));
-void beginRenderAudit(uint64_t frame,bool loaded,Ogre::Camera* camera);
+void beginRenderAudit(uint64_t frame, bool loaded, Ogre::Camera* camera);
 void endRenderAudit();
-}
+} // namespace okvr_game
