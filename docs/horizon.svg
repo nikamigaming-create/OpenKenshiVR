@@ -1,0 +1,37 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 340" width="1200" height="340">
+<title>OpenKenshiVR ? a traveller overlooking a desert settlement at sunset</title>
+<defs>
+ <linearGradient id="sky" x2="0" y2="1">
+  <stop stop-color="#a54129"/><stop offset=".6" stop-color="#ed9956"/><stop offset="1" stop-color="#ffda8b"/>
+ </linearGradient>
+ <linearGradient id="dust"><stop stop-color="#241d1b"/><stop offset=".42" stop-color="#39211f"/><stop offset=".73" stop-color="#813523" stop-opacity="0"/></linearGradient>
+</defs>
+<path fill="url(#sky)" d="M0 0H1200V340H0Z"/>
+<circle cx="941" cy="157" r="128" fill="#ffe6a0"/>
+<circle cx="941" cy="157" r="140" stroke="#ffd27b" fill="none" opacity=".5"/>
+<path fill="#ffde93" opacity=".55" d="M607 97l174-7 96 6Zm394-29 199-12v10Zm-38 79 134-7 103 6Zm-274 0 110-3 77 4Z"/>
+<path fill="#bb5d35" d="M0 220 483 190 602 212 669 147 701 145 709 161 733 170 771 209 840 218 878 193 960 212 1028 176 1054 171 1061 112 1099 101 1106 120 1120 116 1137 161 1200 124V340H0Z"/>
+<path fill="#8e4129" d="M0 230 464 218 571 239 628 226 697 231 808 266 905 247 981 244 1072 206 1160 182 1200 185V340H0Z"/>
+<g fill="#582e24">
+ <path d="M512 264 600 250 708 270 807 271 880 261 936 259 1120 216 1200 218V340H512Z"/>
+ <path d="M672 267v-26h14v-11h16v30h9v-48l-4-4v-6h38v6l-5 5v42h9v-23h31v19h5v-9h18v33Z"/>
+ <path d="M723 205l4-68 4 68Zm4-63-8-43-13 7 18 36-43 8 7 13 38-18 7 43 13-7-17-38 42-7-6-14Z"/>
+ <path d="M794 250l3-72 4 72Zm3-69-5-25-8 4 11 21-24 5 4 7 22-10 5 24 7-4-10-21 24-5-4-7Z"/>
+</g>
+<path fill="url(#dust)" d="M0 0H1200V340H0Z"/>
+<g fill="#201d1b">
+ <path d="M0 256 122 280 190 276 422 309 619 298 757 320 842 296 834 285 884 280 918 266 984 262 1012 252 1096 237 1113 218 1177 212 1200 201V340H0Z"/>
+ <!-- Reed hat, bedroll, scarf and scabbard -->
+ <path d="M888 104l48-31 14 1 39 28-35 6-2 14 18 12 8 37-6 13-7-18 3 30 9 22-16 4 4 26 12 14-22 2-9-43-11-1-14 42-23 6 4-8 9-6 7-40-17-5 15-36-4-22-8 4-6-24 12-10 17-1-2-12Z"/>
+ <path d="M933 119q-28-17-56-4t-55-4q22 21 53 14t53 7Zm-17 57-73 53 11-1 91-57Zm-9-29-21-57 5-2 25 54Z"/>
+ <path d="M884 101l18-6 2 4-19 6Z"/>
+</g>
+<path fill="#ce743b" d="M916 111l36-2-3 5-24 4Zm-5 86 47-16-40 18Zm21-113-30 16 16-3Z"/>
+<g fill="#ffda92" font-family="Arial, sans-serif" font-weight="bold">
+ <text x="63" y="87" font-size="17" letter-spacing="5">FIELD NOTES  /  OPENXR</text>
+ <text x="58" y="182" font-size="80" letter-spacing="-3" fill="#fff0cb">OpenKenshi<tspan fill="#ffab5e">VR</tspan></text>
+ <path d="M64 214h494v2H64Zm502 1 6-6 6 6-6 6Z"/>
+ <text x="64" y="252" font-size="18" letter-spacing="3">WINDOWS x64  /  EXPERIMENTAL</text>
+</g>
+</svg>

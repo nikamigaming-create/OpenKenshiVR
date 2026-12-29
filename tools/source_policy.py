@@ -37,12 +37,16 @@ def allowed_path(name):
     if (not parts or name != path.as_posix() or name.startswith('/') or '\\' in name
             or ':' in name or '\0' in name or any(p in {'..', '__pycache__'} for p in parts)):
         return False
-    if name in TOP_FILES or name == '.github/workflows/source.yml':
+    if name in TOP_FILES or name in {'.github/workflows/source.yml', 'docs/horizon.svg'}:
         return True
     return len(parts) > 1 and parts[0] in SOURCE_DIRS and PurePosixPath(name).suffix in EXTENSIONS
 
 
 def inspect_file(name, data, require_spdx=True):
+    # Only this reviewed, hand-authored illustration. Keep arbitrary media out.
+    if name == 'docs/horizon.svg' and hashlib.sha256(data).hexdigest() != (
+            'e86e149a988679dd4f635452fb9bcf8552372ab588c9bbd45589d84905eecff6'):
+        raise ValueError('Unreviewed README artwork')
     if not allowed_path(name):
         raise ValueError('Unapproved source path: ' + name)
     if len(data) > LIMIT or b'\0' in data or data.startswith((b'MZ', b'PK\x03\x04', b'\x7fELF')):

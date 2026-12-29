@@ -16,8 +16,9 @@ is not affiliated with or endorsed by Lo-Fi Games or the reference mod author.
 ## Package boundary
 
 `local/`, `.deps/`, `build/`, `dist/`, supplied reference DLLs/configuration,
-game data, saves, extracted shaders, images, videos and raw reverse-engineering
-output are excluded. `tools/source_policy.py` checks all tracked files and can
+game data, saves, extracted shaders, captures, videos and raw reverse-engineering
+output are excluded. The only permitted illustration is the original, hand-written
+`docs/horizon.svg`, pinned by SHA-256. `tools/source_policy.py` checks all tracked files and can
 check every reachable Git commit. It rejects unapproved paths, links, submodules,
 binary content, oversized files, missing source notices and common credential
 patterns. The default audit reads the Git index, so stage intended source before
