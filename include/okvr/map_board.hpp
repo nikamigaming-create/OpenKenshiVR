@@ -12,18 +12,29 @@ public:
     // What the hand carries: a squad by its piece, or one person by name.
     struct Held {
         unsigned piece = pieceCount;
+        unsigned squad = ownPiece; // A name plate travels from its own squad
         int member = -1;
         Marks who;
         unsigned hand{};
         bool direct{};   // Between the fingers, not at the end of a ray
         SheetPoint over; // The place on the sheet below it
         float height{};  // Above that place, in widths of the sheet
+        bool marking{};
+        MapIntent intent{};
+        std::optional<SheetPoint> pressed; // Where the unassisted ray landed at pickup
 
-        explicit operator bool() const { return piece < pieceCount; }
+        explicit operator bool() const { return marking || piece < pieceCount; }
     } held;
+
+    // The player's own navigation pin never enters a native squad request.
+    std::optional<Waypoint> pin;
+    Waypoint destination(SheetPoint at) const;
+    UiSurface::Course course() const;
+    bool changingView() const { return !land_ || !(wanted_ == land_->view); }
 
     // Follow the world. Views are surveyed by a worker, unless deferred.
     void sync(const OkvrAtlasState& atlas, bool paused, std::launch work);
+    void leaveWorld();
     // Let the pieces move. True when one has just been set down hard.
     bool advance(float seconds);
 
@@ -77,4 +88,13 @@ private:
     uint64_t revision_{};
     bool paused_{};
 };
+
+// The compass shows a horizontal bearing relative to the viewer's heading.
+// The face is painted only for changes to the rounded distance.
+struct Bearing {
+    int meters = -1;
+    UiSurface::Needle needle;
+};
+
+Bearing bearingTo(Waypoint pin, Pose worldHead, float unitsPerMeter);
 } // namespace okvr

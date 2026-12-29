@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "okvr/map_board.hpp"
 #include "okvr/ui_body.hpp"
+#include "gear_builder.hpp"
 
 namespace okvr {
 namespace {
@@ -35,7 +36,39 @@ float rounded(float x) {
     constexpr float step = 4;
     return std::floor(x / step + .5f) * step;
 }
+
+// A short brass pin with a red lacquer head. Its foot, not the head, marks
+// the destination. Like the pieces it is measured in widths of the sheet.
+const Mesh& pinMesh() {
+    static const Mesh mesh = [] {
+        gear::MeshBuilder pin;
+        const auto lathe = [&](float z, float bottom, float top, float h, uint32_t color) {
+            pin.patch(20, 1, color, [=](float u, float v) {
+                const float r = bottom + (top - bottom) * v, angle = u * 2 * gear::pi;
+                return Vec3{std::cos(angle) * r, std::sin(angle) * r * mapAspect, z + h * v};
+            });
+        };
+        const auto gold = gear::rgb(0xeab764);
+        lathe(-.004f, .002f, .003f, .034f, gold);
+        lathe(.026f, .004f, .010f, .004f, gold);
+        for (int i = 0; i < 10; ++i) {
+            const float a = gear::pi * i / 10, b = gear::pi * (i + 1) / 10;
+            lathe(.039f - .012f * std::cos(a), .012f * std::sin(a), .012f * std::sin(b),
+                .012f * (std::cos(a) - std::cos(b)), gear::rgb(0xcf3d23));
+        }
+        lathe(.049f, .007f, 0, .004f, gold);
+        return std::move(pin.m);
+    }();
+    return mesh;
+}
 } // namespace
+
+void MapBoard::leaveWorld() {
+    // A different save can use the same revision for different discoveries,
+    // people and orders. A temporary tracking loss or body switch keeps them.
+    if (revision_ || land_ || surveying_.busy() || held || pin)
+        *this = MapBoard{};
+}
 
 void MapBoard::sync(const OkvrAtlasState& atlas, bool paused, std::launch work) {
     paused_ = paused;
@@ -51,10 +84,11 @@ void MapBoard::sync(const OkvrAtlasState& atlas, bool paused, std::launch work) 
         place(atlas);
     }
     auto surveyed = surveying_.take();
-    if (surveyed) {
+    if (surveyed && (*surveyed)->view == wanted_ && (*surveyed)->towns == towns_) {
         const bool moved = !land_ || !(land_->view == (*surveyed)->view);
         land_ = std::move(*surveyed);
         if (moved) {
+            held = {};
             place(atlas);
             settle();
         }
@@ -190,6 +224,8 @@ bool MapBoard::advance(float seconds) {
     for (unsigned i = 0; i < pieceCount; ++i) {
         Piece& piece = pieces_[i];
         if (held && held.piece == i) {
+            if (i == lonePiece && !piece.dropped)
+                piece.at = held.over;
             // It trails the hand a little, and swings with it.
             const float k = ease(seconds, 22);
             piece.lean = {held.over.x - piece.at.x, held.over.y - piece.at.y};
@@ -204,6 +240,8 @@ bool MapBoard::advance(float seconds) {
         landed |= fall(piece, seconds) && piece.shown;
         landed |= fall(flags_[i], seconds) && flags_[i].shown;
     }
+    if (!pieces_[lonePiece].shown)
+        pieces_[lonePiece].dropped = false;
     return landed;
 }
 
@@ -288,6 +326,10 @@ SheetPoint MapBoard::below(const UiSurface& sheet, Vec3 tip, float& height) {
 std::shared_ptr<const MapSheet> MapBoard::sheet() const {
     auto sheet = std::make_shared<MapSheet>();
     sheet->land = land_;
+    sheet->intent = held.intent;
+    sheet->travellers = unsigned(held.who.count());
+    if (pin && land_)
+        sheet->pin = land_->view.place(pin->x, pin->z);
     for (unsigned i = 0; i < lonePiece; ++i) {
         const Piece &piece = pieces_[i], &flag = flags_[i];
         if (!piece.shown && !flag.shown)
@@ -339,7 +381,14 @@ std::vector<UiSurface> MapBoard::standing(const UiSurface& sheet) const {
         UiSurface towns = sheet;
         towns.mesh = {land_, &land_->settlements};
         towns.bounds.reset();
+        towns.course = {};
         all.push_back(std::move(towns));
+    }
+    if (pin) {
+        Piece mark;
+        mark.at = land_->view.place(pin->x, pin->z);
+        if (landBox.contains(int(mark.at.x), int(mark.at.y)))
+            all.push_back(raise(sheet, mark, pinMesh(), 1.f));
     }
     return all;
 }

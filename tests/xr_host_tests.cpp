@@ -593,6 +593,9 @@ void captureTests(ID3D11DeviceContext* context) {
         [](auto& s) { s.pose.orientation = {0, 0, 0, 0}; },
         [](auto& s) { s.preview.right = std::numeric_limits<float>::infinity(); },
         [](auto& s) { s.preview.mode = std::numeric_limits<float>::quiet_NaN(); },
+        [](auto& s) { s.course.toX = std::numeric_limits<float>::infinity(); },
+        [](auto& s) { s.needle.ahead = std::numeric_limits<float>::quiet_NaN(); },
+        [](auto& s) { s.bands[0].size.y = std::numeric_limits<float>::quiet_NaN(); },
         [](auto& s) { s.contactHand = 3; },
         [](auto& s) { s.widthMeters = std::numeric_limits<float>::quiet_NaN(); },
         [](auto& s) { s.heightMeters = std::numeric_limits<float>::infinity(); },
@@ -618,7 +621,9 @@ void captureTests(ID3D11DeviceContext* context) {
     game.handControllerWrist[0].position[0] = .25f;
     game.handControllerWrist[0].orientation[3] = 1;
     game.uiSurfaceCount = 3;
+    input.snapDegrees = 45;
     surfaces[0].shape = okvr::Shape::Bracer;
+    surfaces[0].needle = {0, -1};
     surfaces[1].shape = okvr::Shape::Pack;
     surfaces[1].contactHand = 2;
     surfaces[1].mesh = std::make_shared<okvr::Mesh>(6);
@@ -631,7 +636,8 @@ void captureTests(ID3D11DeviceContext* context) {
     pack->items[0] = {{1, 0, 0, 11, 93}, 0, 1, 1, 0, 3, 2, 4, 7, 7, "Bundle"};
     game.pack = pack.get();
     Sleep(210);
-    okvr::captureEyeImages(context, runtime.image.Get(), 57, 3, input, game, surfaces, 2, true);
+    okvr::captureEyeImages(
+        context, runtime.image.Get(), 57, 3, input, game, surfaces, 2, true, .5f);
     require(!std::filesystem::exists(request), "Valid joined frame consumes request");
     std::ifstream metadata(directory.path / "latest.json");
     const std::string json{
@@ -649,13 +655,16 @@ void captureTests(ID3D11DeviceContext* context) {
     const std::string expectedSurfaces =
         R"("ui_rendered_surfaces":[)"
         R"({"id":91,"shape":1,"capture_id":17,"interaction_group":42,"pose_xr_local":{"position":[0.25,-0.5,-1.25],"orientation_xyzw":[-0.5,0.5,0.5,0.5]},)"
-        R"("size_meters":[0.5,0.25],"pixel_extent":[32,16],"crop_pixels":[2,1,20,10]},)"
+        R"("size_meters":[0.5,0.25],"pixel_extent":[32,16],"crop_pixels":[2,1,20,10],)"
+        R"("compass_right_ahead":[0,-1]},)"
         R"({"id":92,"shape":2,"capture_id":0,"interaction_group":42,"pose_xr_local":{"position":[-0.125,0.375,-0.75],"orientation_xyzw":[0,0,0,1]},)"
         R"("size_meters":[0.25,0.125],"pixel_extent":[32,16],"crop_pixels":[0,0,32,16],)"
         R"("mesh_vertices":6,"pack_contact_hand":2,"footprint":[4,0,16,8,3]}])";
     require(json.find(expectedSurfaces) != std::string::npos,
         "Capture retains this image's ordered rendered surface identity/pose/size and effective "
         "crop");
+    require(json.find(R"("snap_degrees":45,"vignette_opacity":0.5)") != std::string::npos,
+        "Capture lost the comfort controls for this frame");
     const std::string expectedItems =
         R"("inventory":{"revision":18,"sections":[{"section":"bag","cells":[8,4],"bag":1}],)"
         R"("items":[{"id":11,"serial":93,"section":0,"rect":[1,0,3,2],"quantity":4}]},"gear_scene_depth":true)";

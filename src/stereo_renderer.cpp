@@ -341,7 +341,7 @@ void StereoRenderer::compositeUi(ID3D11Texture2D* eyes, const Mat4 (&eyeVP)[2],
 }
 
 void StereoRenderer::compositeUi(ID3D11Texture2D* eyes, const Mat4 (&eyeVP)[2],
-    const std::vector<UiDraw>& panels, const UiArms* arms) {
+    const std::vector<UiDraw>& panels, const UiArms* arms, VignetteDraw vignette) {
     impl_->bindings.restore();
     ID3D11ShaderResourceView* scene = nullptr;
     if (eyes) {
@@ -350,14 +350,14 @@ void StereoRenderer::compositeUi(ID3D11Texture2D* eyes, const Mat4 (&eyeVP)[2],
         scene = impl_->targets.sceneDepth(desc.Width, desc.Height);
     }
     impl_->stats.gearDepth = scene != nullptr;
-    impl_->ui.composite(eyes, eyeVP, panels, scene, arms);
+    impl_->ui.composite(eyes, eyeVP, panels, scene, arms, vignette);
 }
 
 void StereoRenderer::uiDrawScope(uint64_t surfaceId) {
     impl_->ui.select(surfaceId);
 }
 
-bool StereoRenderer::uiSurfaceReady(uint64_t surfaceId) const {
-    return impl_->ui.ready(surfaceId);
+bool StereoRenderer::uiSurfaceReady(uint64_t surfaceId, const WristState* controls) const {
+    return impl_->ui.ready(surfaceId, controls);
 }
 } // namespace okvr

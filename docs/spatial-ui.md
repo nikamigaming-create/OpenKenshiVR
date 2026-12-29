@@ -10,7 +10,7 @@ back and it folds away, leaving the character's own clothes and armour.
 | Where | Action |
 | --- | --- |
 | Blood dial | Open the journal at your condition |
-| Food dial | Open the journal at your squad |
+| Food dial or compass | Open the journal at your squad. While navigating, inspect the bracer to read food |
 | The four seals beside the dials | Home, Pack, Book, and Pause or Play. Pointing at one shows its word |
 | At either shoulder | Start a fresh grip on that side and pull the backpack forward |
 | At your chest | Grip and pull out the field journal with either hand |
@@ -20,18 +20,35 @@ back and it folds away, leaving the character's own clothes and armour.
 | Conversations and orders | A slate shows the lines. Touch or point at one to choose it |
 | On a loose panel, book or bag | Grip to move and turn it, tilt the same stick vertically to resize, release to pin |
 | While gripping | Tap A on the right or X on the left to carry the object as you move and turn. Tap again to pin |
-| Home or the journal's Recall windows | Bring the workspace back into reach, restoring default size and clearing carry |
+| Home or the journal's Windows → Gather | Bring the workspace back into reach, restoring default size and clearing carry |
 
 Keep pointing at a bracer and squeeze the grip on the arm wearing it for a
 more detailed reading. Release to finish. Wider exit angles keep the controls
 active while you point. Lowering the arm or looking away disarms them. Neither
 hand can operate its own bracer.
 
-Use the journal's tabs to switch sections or turn the pages at the bottom corners. It
-reports live blood, hunger, limb condition and pause state. The rig spread
-enables either bracer independently, changes reach and height, and switches
-the book between carried and pinned. The choices last for the session.
-If both bracers are off, pull the book from the chest to bring them back.
+Press Y or pull the journal from your chest. Switch sections with its tabs
+or turn pages at the bottom corners. A lone traveller sees the day, sun or
+moon, time and Cats beside their name. Tap the hourglass to change the pace
+or use **Body**, **Pack** and **Rig**. Recruiting a companion brings up orders.
+
+### Comfort
+
+On **Rig**, tap a value to cycle it. Each arm can wear its own bracer.
+The book stays accessible from the chest with both bracers off.
+
+| Setting | Choices | Default |
+| --- | --- | --- |
+| Reach and height | Near, mid or far and low, mid or high | Both mid |
+| Book size | 53, 65 or 76 cm wide before manual zoom | 65 cm |
+| Snap turn | Off, 15°, 30° or 45°. Centre the stick between turns | 30° |
+| Vibration | Off, light (40% strength) or full | Full |
+| Vignette | Off, light or full. Fades around the edges during stick movement | Off |
+
+The plugin writes changed preferences to `OpenKenshiVR.user.ini` beside
+the DLL. To reset, close the game and rename that file. Carry, panel positions,
+selection and map pins stay in the current session. Saves are untouched by
+these settings.
 
 ## Packing
 
@@ -157,9 +174,18 @@ show the same thing and saves need nothing from the mod.
 
 ### The campaign map
 
-There is no camera over the battlefield in VR. The overview is an object
-instead: touch **Map** on the squad pages and a hide-backed map opens on the
-table in front of you. Grip it to carry, turn or resize it like the journal.
+Touch **Open Map** or **Map** on the squad pages. Grip the map to carry,
+turn or resize it like the journal.
+
+- Press and release the trigger on empty land to place a personal pin.
+  Drag before releasing to adjust it. A nearby visible town attracts the
+  pin. This sends no orders. The dotted line shows a straight bearing.
+- **Fold** the map and raise a palm. The red compass needle turns with your
+  head and the dial shows remaining distance. Use **Clear** to remove the
+  mark. Zooming, folding and switching bodies preserve it. Loading clears it.
+- The legend shows five names at a time. Tap **More** for the next group.
+  Picks carry across pages. **Be them** needs a single living candidate.
+  With nobody picked, the map offers the first living companion.
 
 - The land is raised from Kenshi's own terrain and washed with its painted
   map. The towns you have discovered stand on it. **Nearer** and **Farther**
@@ -174,7 +200,9 @@ table in front of you. Grip it to carry, turn or resize it like the journal.
   down on your own piece and they follow you instead.
 - Touch a piece to read who is in its squad. **Follow me**, **Hold ground**
   and **Be them** act on that squad, or on the names you pick. Hold a name and
-  let go over the land to send that person alone.
+  let go over the land to send that person or their selected group. Check
+  the preview before releasing. Release outside the map or press the same
+  hand's primary button to cancel.
 
 Someone sent away stops following you, or they would turn back at once.
 
@@ -198,7 +226,7 @@ The bracer, journal, map, pack, trade case and slate are modelled in Blender by
 `tools/gear_blender.py` and packed by `tools/build_gear.py` into
 `OpenKenshiVR/gear/*.okg`. A missing model falls back to a built-in shape.
 
-Bridge ABI 15 publishes the selected character, vitals, native surfaces,
+Bridge ABI 16 publishes the selected character, vitals, native surfaces,
 a revisioned inventory snapshot, and the places of squads and known towns. The host owns the snapshot storage.
 Record keys, quantities, section sizes, exact cells, compatible slots and
 eligible stack targets come from the game thread. Equipping a backpack

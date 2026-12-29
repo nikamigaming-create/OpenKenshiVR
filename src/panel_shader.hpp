@@ -16,14 +16,17 @@ struct PanelConstants {
     Float4 preview;    // edges of the marked drop in pixels
     Float4 mode;       // preview kind, textured goods, scene depth, baked finish
     Float4 tabs;       // hovered and open index tab, from one
-    Float4 eye[2];     // position; w of the first is set in the visibility pass
+    Float4 eye[2];     // position
     Mat4 back[2];      // clip to world
     Float4 arm[9];     // elbow, wrist and tip of three arms with their radii
     Float4 reach; // size of a pixel, whether arms alone cover the panel, whether the art is lit
+    Float4 course; // start and end of the line on the relief map, in ink pixels
+    Float4 compass; // heading in the dial's plane, map line kind
+    Float4 motion;  // head forward and maximum peripheral opacity
 };
 
 constexpr char panelShader[] = R"(
-cbuffer Panel:register(b0){row_major float4x4 eyeVP[2];row_major float4x4 panel;float4 cursor;float4 dimensions;float4 crop;float4 preview;float4 mode;float4 tabs;float4 eye[2];row_major float4x4 back[2];float4 arm[9];float4 reach;};
+cbuffer Panel:register(b0){row_major float4x4 eyeVP[2];row_major float4x4 panel;float4 cursor;float4 dimensions;float4 crop;float4 preview;float4 mode;float4 tabs;float4 eye[2];row_major float4x4 back[2];float4 arm[9];float4 reach;float4 course;float4 compass;float4 motion;};
 struct V{float4 position:SV_POSITION;float2 uv:TEXCOORD;float4 material:COLOR;float2 itemUV:TEXCOORD2;};
 struct G{float4 position:SV_POSITION;float2 uv:TEXCOORD;float4 material:COLOR;float3 local:TEXCOORD1;float2 itemUV:TEXCOORD2;uint layer:SV_RenderTargetArrayIndex;};
 V gearVertex(float3 pos:POSITION,float2 uv:TEXCOORD,float4 col:COLOR,float2 itemUV:TEXCOORD2){
@@ -33,12 +36,20 @@ V vertex(uint id:SV_VertexID){
  const float2 uv[6]={float2(0,0),float2(1,0),float2(0,1),float2(0,1),float2(1,0),float2(1,1)};
  return gearVertex(float3(uv[id].x-.5,.5-uv[id].y,0),uv[id],0,0);
 }
+G projectEye(V v,uint index) {
+ G o;o.position=mul(eyeVP[index],v.position);o.uv=v.uv;o.layer=index;
+ o.material=v.material;o.itemUV=v.itemUV;o.local=v.position.xyz;return o;
+}
+G stereoGear(float3 pos:POSITION,float2 uv:TEXCOORD,float4 col:COLOR,float2 itemUV:TEXCOORD2,
+             uint index:SV_InstanceID){
+ return projectEye(gearVertex(pos,uv,col,itemUV),index);
+}
+G stereoPlane(uint id:SV_VertexID,uint index:SV_InstanceID){
+ return projectEye(vertex(id),index);
+}
 [maxvertexcount(6)]void geometry(triangle V v[3],inout TriangleStream<G> stream){
  for(uint eye=0;eye<2;++eye){
-  for(uint j=0;j<3;++j){
-   G o;o.position=mul(eyeVP[eye],v[j].position);o.uv=v[j].uv;o.layer=eye;
-   o.material=v[j].material;o.itemUV=v[j].itemUV;o.local=v[j].position.xyz;stream.Append(o);
-  }
+  for(uint j=0;j<3;++j)stream.Append(projectEye(v[j],eye));
   stream.RestartStrip();
  }
 }
@@ -73,14 +84,52 @@ bool limb(float2 xy,float depth,uint layer) {
  }
  return found;
 }
-float4 pixel(G p):SV_TARGET{
+// Tapered enamel needle on the outer ring of the food dial. Its heading
+// changes with the same view that lights and positions the bracer.
+float3 needle(float3 color,float2 xy) {
+ float2 d=xy-float2(705,214);
+ float along=dot(d,compass.xy), across=dot(d,float2(-compass.y,compass.x));
+ float edge=max(abs(across)*1.6+along-166,94-along);
+ float aa=max(1,fwidth(edge)*.5);
+ float3 enamel=across>0?float3(.94,.29,.14):float3(1,.48,.22);
+ float3 ink=lerp(color,float3(1,.85,.55),saturate(.5+(5-edge)/aa));
+ return lerp(ink,enamel,saturate(.5-edge/aa));
+}
+// A dotted bearing between two points, not a pathfinding promise. Keep the
+// endpoint on the land and the legend clear even when a pin is off the map.
+float3 route(float3 color,float2 xy) {
+ float2 path=course.zw-course.xy, to=xy-course.zw;
+ float len=max(1,length(path));
+ float along=dot(to,path)/len;
+ float away=length(to-path*(along/len));
+ float dash=abs(frac((along+16)/32)-.5)*32;
+ float body=max(max(away-3,dash-10),max(along+30,34-len-along));
+ float ring=abs(length(to)-28)-3.5;
+ float dist=min(body,ring);
+ float aa=max(1,max(fwidth(xy.x),fwidth(xy.y)));
+ if(any(xy<float2(40,40)) || any(xy>=float2(1080,1080)))return color;
+ float3 ink=compass.z==3?float3(.09,.29,.20):compass.z==2?float3(.10,.12,.14):float3(.62,.12,.05);
+ float3 paper=lerp(color,float3(.94,.79,.53),.85*saturate(.5+(3-dist)/aa));
+ return lerp(paper,ink,saturate(.5-dist/aa));
+}
+// Angular falloff around the same head-forward ray for both asymmetric eye
+// projections. Leave the central 27 degrees and all subsequent gear clear.
+float4 vignette(G p):SV_TARGET{
+ float4 hit=mul(back[p.layer],float4(p.uv*float2(2,-2)+float2(-1,1),.5,1));
+ float3 ray=normalize(hit.xyz-eye[p.layer].xyz*hit.w);
+ float visible=smoothstep(.56,.891,dot(ray,motion.xyz));
+ return float4(0,0,0,(1-visible)*motion.w);
+}
+void visibility(G p){
  // The stereo world and the gear share clip space. Let nearer fingers
  // and scenery occlude a physical object independently in each eye.
  if(mode.z>0) {
    float world=scene.Load(int4(p.position.xy,p.layer,0));
    if(world+.00008<p.position.z && (reach.z==0 || limb(p.position.xy,world,p.layer)))discard;
  }
- if(eye[0].w>0)return 0; // visibility pass
+}
+float4 pixel(G p):SV_TARGET{
+ visibility(p);
  float3 n=normalize(cross(ddy(p.local),ddx(p.local)));
  float3 sun=normalize(float3(-.5,.8,.45));
  float light=.69+.31*saturate(dot(n,sun))+.04*n.y;
@@ -118,6 +167,8 @@ float4 pixel(G p):SV_TARGET{
    if(!goods)return color;
  } else {
    color=image.Sample(linearClamp,crop.xy+p.uv*crop.zw);
+   if(any(compass.xy!=0))color.rgb=needle(color.rgb,p.uv*dimensions.zw);
+   if(compass.z>0)color.rgb=route(color.rgb,p.uv*dimensions.zw);
  }
  if(mode.x>0) {
     float2 xy=p.uv*dimensions.zw;

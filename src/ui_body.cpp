@@ -152,6 +152,20 @@ bool bracerPose(
     constexpr float gap = .003f;
     surface.pose = {
         wrist + arm * .46f + out * ((lift[0] + lift[1]) * .5f + gap), multiply(flat, tilt)};
+    // Strap the plate down at its two support points. The forearm can be
+    // wider across than it is high, especially with a sleeve or gauntlet.
+    const Vec3 across = rotate(flat, {0, 1, 0});
+    for (unsigned half = 0; half < 2; ++half) {
+        const auto sideLift = [&](float sign) {
+            return boardLift(
+                game.forearm[side], half, axis, across * sign, armLength * .3f, armLength);
+        };
+        const float along = .46f * armLength + (half ? .25f : -.25f) * surface.widthMeters;
+        auto& band = surface.bands[half];
+        band.pose = {wrist + axis * along, flat};
+        band.size = {surface.widthMeters * .11f, sideLift(-1) + sideLift(1) + 2 * gap,
+            (lift[half] + gap) * 2};
+    }
     return uiPoseValid(surface.pose);
 }
 

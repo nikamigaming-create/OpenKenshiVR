@@ -373,6 +373,14 @@ void forearmBracer() {
         require(measure(.04f, .04f, .03f) > .05f
                 && gearDot(rotate(surface.pose.orientation, {0, 0, 1}), axis) < -.1f,
             "The bracer must follow an arm which thickens towards the elbow");
+        const auto& bands = surface.bands;
+        require(uiBandValid(bands[0]) && uiBandValid(bands[1])
+                && std::abs(bands[0].size.z - .086f) < .001f
+                && std::abs(bands[1].size.z - .146f) < .001f
+                && std::abs(gearDot(axis, bands[1].pose.position - bands[0].pose.position)
+                       - .5f * surface.widthMeters)
+                    < .001f,
+            "The straps did not fit both measured halves of the forearm");
         require(measure(.5f, .05f, 0) < .1f, "A flaring plate carried the bracer away");
         worn.zero[0] = std::numeric_limits<float>::quiet_NaN();
         f.tick();
@@ -386,7 +394,8 @@ void forearmBracer() {
                     Quat{0, 0, i ? -.2588190f : .2588190f, .9659258f})});
         for (int k = 0; k < 12; ++k)
             f.tick();
-        require(!surface.visible, "A half turned arm must not trail its bracer");
+        require(!surface.visible && !uiBandValid(bands[0]) && !uiBandValid(bands[1]),
+            "A half turned arm must not trail its bracer or straps");
         f.game.weaponPresent = i;
         assign(arm.grip, {{0, 1.42f, -.53f}, raised(i)});
         f.tick();
@@ -668,23 +677,40 @@ void portableGear() {
         "Releasing a held journal lost the page");
     press(.12f, .89f);
     require(book.art.page == RigPage, "The rig spread precedes the help spread");
-    press(.25f, .26f);
-    require(book.art.arms == 2, "Left and right bracer switches are coupled");
-    press(.25f, .45f);
-    require(!book.art.arms, "The right bracer could not be stowed");
-    press(.25f, .65f);
+    auto option = [&](int column, int row) {
+        press(column ? .75f : .25f, (rigTop + rigPitch * (row + .5f)) / bookHeight);
+    };
+    option(0, 0);
+    require(book.art.rig.arms == 2, "Left and right bracer switches are coupled");
+    option(0, 1);
+    require(!book.art.rig.arms, "The right bracer could not be stowed");
+    option(0, 2);
     require(book.carried, "Book carry did not latch");
     const Pose carried = book.surface.pose;
     f.game.absoluteTrackingOrigin.position[0] += 5;
     f.tick();
     requirePose(book.surface.pose, carried, "A carried book was left at the previous world pin");
-    press(.75f, .27f);
-    require(!book.carried && book.art.reach == 2,
+    option(1, 0);
+    require(!book.carried && book.art.rig.reach == 2,
         "Reach control did not recall the book to a farther pin");
     const Pose recalled = book.surface.pose;
-    press(.75f, .46f);
-    require(book.art.height == 2 && book.surface.pose.position.y > recalled.position.y + .13f,
+    option(1, 1);
+    require(book.art.rig.height == 2 && book.surface.pose.position.y > recalled.position.y + .13f,
         "Desk height did not advance");
+    for (unsigned angle : {45u, 0u, 15u, 30u}) {
+        option(1, 2);
+        require(book.art.rig.snapDegrees == angle && f.input.snapDegrees == angle,
+            "The turn setting did not reach gameplay");
+    }
+    option(1, 3);
+    require(book.art.rig.vignette == 1, "The light vignette is unreachable");
+    option(0, 4);
+    require(!book.art.rig.vibration, "Vibration was not silenced");
+    for (float width : {.76f, .53f, .65f}) {
+        option(0, 3);
+        require(std::abs(book.surface.widthMeters - width) < .001f,
+            "The new reading size did not take effect");
+    }
     press(.89f, .07f);
     require(!f.space.panels.count(OKVR_BOOK_ID) && !f.space.pointer.captured,
         "Stowing a book left an invisible capture");
@@ -1249,9 +1275,49 @@ struct SquadFixture : GearFixture {
     }
 };
 
+void soloJournal() {
+    SquadFixture f;
+    f.roster->members[0].key = f.game.characterKey;
+    f.roster->squadCount = f.roster->memberCount = 1;
+    ++f.roster->company;
+    ++f.roster->revision;
+    f.tick();
+    f.tick();
+    require(f.view().solo(), "The lone owner did not get the travel page");
+    const auto hit = [&](const SlateBox& b) {
+        return bookHit(b.x + b.w / 2, b.y + b.h / 2, SquadPage, f.view());
+    };
+    require(hit(mapCardBox) == Map && hit(travelTimeBox) == RoadTime && hit(orderBox(0)) == 0
+            && hit(f.view().tabBox(0)) == SquadTabKey,
+        "Solo page has hidden orders or lacks a visible key");
+    for (unsigned i = 0; i < std::size(travelKeys); ++i)
+        require(hit(travelBox(i)) == travelKeys[i], "Wrong travel key");
+    f.point(travelBox(1));
+    f.press();
+    require(f.input.wristAction == OKVR_PACK && !f.input.squadRequest.act,
+        "The bag shortcut issued a squad command");
+    f.letGo();
+    const auto dest = f.view().tabBox(1);
+    require(f.drag(memberBox(0), dest).act == OKVR_SQUAD_MOVE, "Solo squad formation lost");
+    f.touch(travelTimeBox);
+    f.tick();
+    require(f.book().art.page == TimePage, "The travelling clock did not open time controls");
+    f.touch({50, 800, 180, 80});
+    f.tick();
+    f.touch(travelBox(2));
+    f.tick();
+    require(f.book().art.page == RigPage, "No direct way to size the journal from its first page");
+}
+
 void squadOrders() {
     SquadFixture f;
     require(f.view().squad == 0, "The journal did not open at the owner's squad");
+    require(bookHit(200, 600, SquadPage, f.view()) == MemberKey + 4,
+        "The map shortcut covered a member on a full page");
+    f.touch(squadBox(1));
+    require(bookHit(200, 600, SquadPage, f.view()) == Map,
+        "The campaign card on a short roster was not actionable");
+    f.touch(squadBox(0));
     // With nobody picked an order goes to the whole squad but not to oneself.
     auto sent = f.touch(orderBox(OKVR_ORDER_FOLLOW));
     require(sent.act == OKVR_SQUAD_ORDER && sent.order == OKVR_ORDER_FOLLOW && sent.on
@@ -1328,6 +1394,12 @@ void squadMoves() {
     f.tick();
     f.input.hands[1].aimTracked = 1;
     require(!f.letGo().act && f.view().carried < 0, "A lost controller moved somebody");
+    f.point(memberBox(0));
+    f.press();
+    f.point(squadBox(1));
+    f.input.hands[1].trigger = std::numeric_limits<float>::quiet_NaN();
+    f.tick();
+    require(!f.input.squadRequest.act && !f.letGo().act, "A broken trigger moved a name");
     // When people come or go the marks start over.
     ++f.roster->company;
     ++f.roster->revision;
@@ -1386,6 +1458,13 @@ struct MapFixture : SquadFixture {
 
     OkvrSquadRequest aim(const SlateBox& box) {
         return aim(SheetPoint{box.x + box.w / 2.f, box.y + box.h / 2.f});
+    }
+
+    OkvrSquadRequest key(const SlateBox& box) {
+        aim(box);
+        const auto down = press();
+        const auto up = letGo();
+        return down.act ? down : up;
     }
 
     template <class From, class To>
@@ -1479,9 +1558,233 @@ void mapKeys() {
         "The journal did not come back");
 }
 
+void mapCompany() {
+    MapFixture f;
+    const auto& people = f.map().art.company;
+    f.key(mapMemberBox(1));
+    f.key(mapMoreBox);
+    require(people.mapSpread == 1 && people.picked[1], "Turning the map roster lost a pick");
+    f.key(mapMemberBox(2));
+    require(people.picked[7] && people.picked.count() == 2, "The last name was unreachable");
+    require(!f.key(mapBecomeBox).act, "A group pick must never switch to an arbitrary person");
+    require(f.marks(f.key(mapHoldBox), {1, 7}), "Hold lost a pick from the first leaf");
+    const SheetPoint there{300, 800};
+    f.aim(mapMemberBox(2));
+    f.press();
+    f.aim(there);
+    const auto route = f.map().surface.course;
+    require(route.kind == 2 && apart({route.fromX, route.fromY}, f.mark(0).at) < 4
+            && apart({route.toX, route.toY}, there) < 2,
+        "Dragging a name lost the starting point of the march");
+    const auto sent = f.letGo();
+    require(sent.act == OKVR_SQUAD_SEND && f.marks(sent, {1, 7}), "A march lost a map pick");
+    f.key(mapMoreBox);
+    require(people.mapSpread == 0, "The last leaf of the legend did not wrap");
+    f.key(mapMemberBox(1));
+    require(f.marks(f.key(mapBecomeBox), {7}), "The person picked on another leaf was lost");
+    f.roster->members[7].dead = 1;
+    ++f.roster->revision;
+    f.tick();
+    require(!f.key(mapBecomeBox).act, "A dead pick switched to a different body");
+    f.key(mapMoreBox);
+    f.carry(f.mark(1).at, f.mark(1).at);
+    require(!people.mapSpread && !people.picked.any() && people.squad == 1,
+        "The new squad inherited another squad's leaf or picks");
+}
+
+void mapBearing() {
+    Pose head{{10, 200, 20}, {}};
+    auto b = bearingTo({10, -780}, head, 8);
+    require(b.meters == 100 && b.needle.ahead > .999f, "North lost its distance or bearing");
+    b = bearingTo({90, 20}, head, 8);
+    require(b.meters == 10 && b.needle.right > .999f, "East does not point right");
+    head.orientation = yaw(-1.5707963f);
+    b = bearingTo({90, 20}, head, 8);
+    require(b.needle.ahead > .999f, "Turning to a mark did not bring it ahead");
+    b = bearingTo({10, -8400}, head, 8);
+    require(b.meters == 1100 && b.needle.right < -.999f, "Long-range bearing lost precision");
+    b = bearingTo({15, 19}, head, 8);
+    require(!b.meters && !b.needle.ahead && !b.needle.right, "The needle spins at arrival");
+    const auto bad = std::numeric_limits<float>::quiet_NaN();
+    require(bearingTo({bad, 0}, head, 8).meters < 0 && bearingTo({}, head, 0).meters < 0,
+        "The compass displayed invalid tracking");
+}
+
+void mapWayfinding() {
+    MapFixture f;
+    const auto& sheet = f.map().art.map;
+    const auto& guide = f.map().surface.course;
+    const auto& wrist = f.space.panels.at(OKVR_WRIST_ID);
+    const auto oldCount = f.space.pieces.size();
+    const SheetPoint start{246, 765}, end{650, 650};
+    f.aim(start);
+    f.press();
+    f.aim(end);
+    require(!sheet->pin && sheet->intent == MapIntent::Mark && guide.kind == 1
+            && apart({guide.toX, guide.toY}, end) < 2,
+        "Moving a personal mark should preview the bearing before committing");
+    require(!f.letGo().act && sheet->pin && apart(*sheet->pin, end) < 2
+            && f.space.pieces.size() == oldCount + 1,
+        "Marking a destination should set one pin and leave the squad alone");
+    const auto view = sheet->land->view;
+    const Waypoint destination{view.worldX(*sheet->pin), view.worldZ(*sheet->pin)};
+    const auto range = wrist.art.pinMeters;
+    const auto tip = wrist.surface.needle;
+    require(range > 0 && std::abs(std::hypot(tip.right, tip.ahead) - 1) < .001f,
+        "The personal mark was not published to the bracer");
+    assign(f.input.head, {{0, 1.65f, 0}, yaw(1.5707963f)});
+    f.tick();
+    const auto turn = f.space.panels.at(OKVR_RIGHT_WRIST_ID).surface.needle;
+    require(std::abs(tip.right * turn.right + tip.ahead * turn.ahead) < .001f
+            && wrist.art.pinMeters == range,
+        "The two bracers do not share a live world bearing");
+    assign(f.input.head, {{0, 1.65f, 0}, {}});
+    f.key(mapNearBox);
+    f.tick();
+    const MapView now = sheet->land->view;
+    require(now.step > view.step && sheet->pin
+            && apart(*sheet->pin, now.place(destination.x, destination.z)) < .01f
+            && wrist.art.pinMeters == range,
+        "Zooming moved the destination");
+    f.key(mapJournalBox);
+    f.tick();
+    require(wrist.art.pinMeters == range, "Folding the map removed the mark");
+    f.touch(mapKeyBox);
+    f.tick();
+    require(f.map().art.map->pin.has_value(), "An unfolded map lost its destination");
+    f.key(mapClearBox);
+    require(!f.map().art.map->pin && !f.map().surface.course.kind && wrist.art.pinMeters < 0
+            && !wrist.surface.needle.right && !wrist.surface.needle.ahead,
+        "Removing a pin left a phantom course");
+    f.carry(start, end);
+    f.game.loading = 1;
+    f.tick();
+    f.game.loading = 0;
+    f.tick();
+    require(f.space.panels.at(OKVR_WRIST_ID).art.pinMeters < 0,
+        "A personal mark survived into another save");
+}
+
+void newSaveMap() {
+    MapBoard board;
+    auto atlas = std::make_unique<OkvrAtlasState>();
+    atlas->revision = 19;
+    atlas->towns[0] = {"First", 100, 120, 0};
+    atlas->townCount = 1;
+    const auto survey = [&] {
+        for (unsigned i = 0; i < 3; ++i)
+            board.sync(*atlas, true, std::launch::deferred);
+    };
+    survey();
+    require(board.land() && board.land()->towns->size() == 1, "Missing known town");
+    board.held.marking = true;
+    board.pin = Waypoint{20, 100};
+    board.leaveWorld();
+    require(!board.held && !board.pin && !board.land(), "Stale chart after leaving the world");
+    atlas->townCount = 0; // New world reuses the revision.
+    survey();
+    require(board.land() && board.land()->towns->empty(), "Another save inherited a town");
+}
+
+void mapTownSnap() {
+    MapFixture f;
+    const auto& sheet = f.map().art.map;
+    const MapView view = sheet->land->view;
+    const SheetPoint town{320, 800}, hidden{304, 800}, drop{300, 800};
+    f.atlas->towns[0] = {"Crossing", view.worldX(town), view.worldZ(town), view.step};
+    f.atlas->towns[1] = {"Hideout", view.worldX(hidden), view.worldZ(hidden), view.step + 1};
+    f.atlas->townCount = 2;
+    ++f.atlas->revision;
+    f.tick();
+    f.carry(drop, drop);
+    require(sheet->pin && apart(*sheet->pin, town) < .01f,
+        "A personal mark missed the nearest visible town");
+    f.aim(f.mark(1).at);
+    f.press();
+    f.aim(drop);
+    const auto preview = f.map().surface.course;
+    const auto sent = f.letGo();
+    require(preview.kind == 2 && sent.act == OKVR_SQUAD_SEND
+            && apart({preview.toX, preview.toY}, drop) < 2
+            && apart(view.place(sent.x, sent.z), drop) < 2 && apart(*sheet->pin, town) < .01f,
+        "The navigation snap moved the marching order");
+    f.aim(f.mark(1).at);
+    f.press();
+    f.aim(f.mark(ownPiece).at);
+    require(f.map().surface.course.kind == 3 && sheet->intent == MapIntent::Follow,
+        "Follow lacks a distinct preview");
+    f.input.hands[1].primary = 1;
+    require(!f.letGo().act && f.map().surface.course.kind == 1, "Cancel issued a follow order");
+}
+
+void mapDrops() {
+    MapFixture f;
+    f.map().controlsReady = false;
+    require(!f.key(mapHoldBox).act && !f.key(mapMoreBox).act && f.map().art.company.mapSpread == 0,
+        "A stale map accepted a new order");
+    f.map().controlsReady = true;
+    // The oblique ray crosses the crown, then lands a long way past the foot.
+    const auto& surface = f.map().surface;
+    const auto foot = f.mark(1).at;
+    const auto crown = f.map().art.map->land->riseAt(foot) + .058f;
+    auto high = MapBoard::above(surface, foot);
+    high.position =
+        high.position + rotate(high.orientation, {(.3f - crown) * surface.widthMeters, 0, 0});
+    high.orientation = multiply(high.orientation, yaw(.78539816f));
+    assign(f.input.hands[1].aim, high);
+    f.tick();
+    f.press();
+    require(f.map().art.company.squad == 1 && !f.letGo().act,
+        "An unmoved ray at the crown issued a march");
+    const SheetPoint there{300, 800};
+    for (unsigned loss = 0; loss < 7; ++loss) {
+        auto& hand = f.input.hands[1];
+        f.aim(f.mark(1).at);
+        f.press();
+        f.aim(there);
+        require(f.map().art.map->intent == MapIntent::Walk, "A march preview was not armed");
+        hand.trigger = 0;
+        switch (loss) {
+        case 0:
+            hand.aimTracked = 0;
+            break;
+        case 1:
+            hand.tracked = 0;
+            break;
+        case 2:
+            hand.trigger = std::numeric_limits<float>::quiet_NaN();
+            break;
+        case 3:
+            f.input.focused = 0;
+            break;
+        case 4:
+            hand.primary = 1;
+            break;
+        case 5:
+            ++f.roster->company;
+            ++f.roster->revision;
+            break;
+        case 6:
+            hand.trigger = -1;
+            break;
+        }
+        f.tick();
+        require(!f.input.squadRequest.act, "Losing a valid release sent a squad");
+        hand.tracked = hand.aimTracked = f.input.focused = 1;
+        hand.trigger = 0;
+        hand.primary = 0;
+        f.tick();
+        require(!f.input.squadRequest.act, "A cancelled march fired on tracking recovery");
+    }
+    f.key(mapStowBox);
+    f.tick();
+    require(!f.space.target && !f.input.uiTargetId && !f.space.manipulating(),
+        "A folded map still owns the pointer");
+}
+
 // No two targets on the spread overlap, and each is large enough to aim at.
 void squadTargets() {
-    std::vector<SlateBox> boxes{morePeopleBox, moreSquadsBox};
+    std::vector<SlateBox> boxes{morePeopleBox, moreSquadsBox, mapKeyBox};
     for (unsigned i = 0; i < peopleRows; ++i)
         boxes.push_back(memberBox(i));
     for (unsigned i = 0; i <= OKVR_ORDERS; ++i)
@@ -1949,8 +2252,12 @@ void seats() {
     pack->revision = 5;
     pack->sectionCount = 1;
     pack->sections[0] = {8, 10, 7, 0, 1, 0, 0, "main"};
-    for (int order = 0; order < 2; ++order) {
+    for (unsigned trial = 0; trial < 18; ++trial) {
         GearFixture f;
+        RigOptions options;
+        options.reach = (trial / 2) % 3;
+        options.reading = trial / 6;
+        f.space.applyOptions(options);
         pack->owner = f.game.characterKey;
         f.game.pack = pack.get();
         auto openBook = [&] {
@@ -1965,7 +2272,7 @@ void seats() {
             f.tick();
             f.tick();
         };
-        if (order) {
+        if (trial % 2) {
             openPack();
             openBook();
         } else {
@@ -2283,10 +2590,17 @@ int main() {
         grabWithoutContact();
         modelsArriveLate();
         slateAndJournal();
+        soloJournal();
         squadOrders();
         squadMoves();
         mapSends();
         mapKeys();
+        mapCompany();
+        mapBearing();
+        mapWayfinding();
+        newSaveMap();
+        mapTownSnap();
+        mapDrops();
         squadTargets();
         trading();
         seats();

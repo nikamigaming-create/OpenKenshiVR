@@ -96,24 +96,33 @@ struct RigLine {
 
 void rigPage(Plate& p, const WristState& s) {
     heading(p, leftPage, 620, L"YOUR GEAR");
-    heading(p, rightPage, 380, L"THE DESK");
+    heading(p, rightPage, 380, L"COMFORT");
+    const auto& rig = s.rig;
     const wchar_t* ranges[] = {L"NEAR", L"MID", L"FAR"};
     const wchar_t* levels[] = {L"LOW", L"MID", L"HIGH"};
+    const wchar_t* sizes[] = {L"SMALL", L"MEDIUM", L"LARGE"};
+    const wchar_t* strength[] = {L"OFF", L"LIGHT", L"FULL"};
+    const auto angle = rig.snapDegrees ? std::to_wstring(rig.snapDegrees) + L" DEG" : L"OFF";
     auto worn = [&](unsigned arm) {
-        return s.arms & arm ? L"WORN" : L"OFF";
+        return rig.arms & arm ? L"WORN" : L"OFF";
     };
-    const RigLine lines[] = {{L"Left bracer", worn(1), (s.arms & 1) != 0},
-        {L"Right bracer", worn(2), (s.arms & 2) != 0},
+    const RigLine lines[] = {{L"Left bracer", worn(1), (rig.arms & 1) != 0},
+        {L"Right bracer", worn(2), (rig.arms & 2) != 0},
         {L"This journal", s.carried ? L"CARRIED" : L"PINNED", s.carried},
-        {L"Reach", ranges[s.reach < 3 ? s.reach : 1u], true},
-        {L"Height", levels[s.height < 3 ? s.height : 1u], true}, {L"Windows", L"GATHER", false}};
-    for (int i = 0; i < 6; ++i) {
+        {L"Book size", sizes[rig.reading % 3], true},
+        {L"Vibration", strength[rig.vibration % 3], rig.vibration != 0},
+        {L"Reach", ranges[rig.reach % 3], true}, {L"Height", levels[rig.height % 3], true},
+        {L"Snap turn", angle.c_str(), rig.snapDegrees != 0},
+        {L"Vignette", strength[rig.vignette % 3], rig.vignette != 0},
+        {L"Windows", L"GATHER", false}};
+    static_assert(std::size(lines) == std::size(rigKeys), "Each setting has a key");
+    for (int i = 0; i < rigRows * 2; ++i) {
         const int x = i < rigRows ? leftPage : rightPage, y = rigTop + rigPitch * (i % rigRows);
-        p.text(x + 14, y + 36, 330, 100, lines[i].name, 56, ink);
+        p.text(x + 8, y + 8, 342, 98, lines[i].name, 50, ink);
         stampText(
-            p, {x + 350, y + 40, 256, 96}, lines[i].value, 48, lines[i].on ? moss : faded, true);
-        rule(p, x, y + 172, 614);
-        ringed(p, {x, y + 18, 614, 142}, s.hover == rigKeys[i]);
+            p, {x + 356, y + 18, 250, 78}, lines[i].value, 46, lines[i].on ? moss : faded, true);
+        rule(p, x, y + rigPitch - 4, 614);
+        ringed(p, {x, y + 4, 614, rigPitch - 14}, s.hover == rigKeys[i]);
     }
 }
 
@@ -155,7 +164,23 @@ std::wstring orderedNames(const SquadView& view) {
     return {};
 }
 
-void peopleLeaf(Plate& p, const SquadView& view, unsigned hover) {
+// Small parties have room for a second, much larger way into the atlas.
+void mapCard(Plate& p, const WristState& s) {
+    const auto& card = mapCardBox;
+    const bool hot = s.hover == Map;
+    agedSheet(p, card, RGB(200, 172, 122));
+    compassRose(p, {144, 652});
+    stampText(p, {242, 554, 388, 78}, L"OPEN MAP", 54, oxide, true);
+    const auto note = s.pinMeters < 0 ? L"Tap land to set a pin"
+        : !s.pinMeters                ? std::wstring(L"At your pin")
+                                      : L"Pin  " + rangeLabel(s.pinMeters);
+    p.text(218, 646, 432, 60, note, 42, ink, oneLine | DT_CENTER);
+    ringed(p, card, hot);
+}
+
+void peopleLeaf(Plate& p, const WristState& s) {
+    const auto& view = s.company;
+    const auto hover = s.hover;
     const auto people = view.people(view.squad);
     const bool more = people.size() > peopleRows;
     p.text(leftPage, 40, more ? 380 : 620, 72, wide(view.roster->squads[view.squad]), 62, oxide);
@@ -174,10 +199,13 @@ void peopleLeaf(Plate& p, const SquadView& view, unsigned hover) {
             pageKey(p, disbandBox, L"DISBAND IT", hover == DisbandKey);
     } else if (row < peopleRows) {
         const wchar_t* hint = view.roster->memberCount > 1
-            ? L"Touch a name to pick it. Drag it onto a squad to move it."
-            : L"You travel alone. Whoever joins you follows you and is listed here.";
-        p.fit(leftPage + 24, memberBox(row).y + 8, 572, 80, hint, 38, 28, faded, 0);
+            ? L"Tap a name to pick it. Drag it to a squad to move it."
+            : L"You travel alone. Recruit a companion to give orders here.";
+        const int top = memberBox(row).y + 10, bottom = view.mapCard() ? mapCardBox.y - 10 : 750;
+        p.fit(leftPage + 16, top, 588, bottom - top, hint, 50, 31, ink, 0);
     }
+    if (view.mapCard())
+        mapCard(p, s);
 }
 
 void squadLine(Plate& p, const SlateBox& box, const SquadView& view, unsigned tab, bool hot) {
@@ -191,11 +219,88 @@ void squadLine(Plate& p, const SlateBox& box, const SquadView& view, unsigned ta
     else
         ringed(p, box, hot);
     p.text(box.x + 20, box.y, fresh ? 270 : 214, box.h,
-        fresh ? L"New squad" : wide(view.roster->squads[tab]), 35,
+        fresh ? L"New squad" : wide(view.roster->squads[tab]), 41,
         fresh && view.picked.none() ? faded : ink);
     if (!fresh)
         p.text(box.x + 236, box.y, 52, box.h, std::to_wstring(view.people(tab).size()), 42, ink,
             rightAligned);
+}
+
+// A timepiece drawn as a little landscape. The sun crosses the page from
+// six to six. A crescent takes the same path through the night.
+void horizon(Plate& p, int minute) {
+    if (minute >= 0) {
+        const bool night = minute < 360 || minute >= 1080;
+        const float part = float((minute % 1440 + 360) % 720) / 720;
+        const float x = 890 + 356 * part, y = 258 - 60 * std::sin(3.141593f * part);
+        p.disk(int(x), int(y), 36, night ? faded : RGB(163, 77, 40));
+        if (night)
+            p.disk(int(x + 15), int(y - 10), 30, sheet);
+        else
+            for (int i = 0; i < 14; ++i) {
+                const float a = 6.283185f * i / 14;
+                auto ray = [&](float d) {
+                    return Point{x + d * std::cos(a), y + d * std::sin(a)};
+                };
+                penLine(p, ray(39), ray(47), 3, oxide);
+            }
+    }
+    // A few planes of crosshatched mesas and a wind pump in the foreground.
+    penCurve(p,
+        {{784, 287}, {878, 274}, {900, 240}, {928, 235}, {946, 260}, {981, 266}, {1006, 289},
+            {1116, 293}, {1162, 275}, {1186, 269}, {1199, 229}, {1268, 231}, {1281, 273},
+            {1376, 296}},
+        4, rim);
+    for (int i = 0; i < 9; ++i) {
+        const float x = 1194 + i * 8.f;
+        penLine(p, {x + 8, 236}, {x, 270 + 1.8f * i}, 3, rim);
+    }
+    penCurve(
+        p, {{775, 288}, {899, 284}, {1036, 322}, {1180, 302}, {1303, 285}, {1390, 309}}, 6, faded);
+    penCurve(
+        p, {{780, 334}, {868, 316}, {932, 312}, {1051, 344}, {1214, 321}, {1359, 336}}, 7, ink);
+    for (int i = 0; i < 16; ++i) {
+        const float x = 829 + 30.f * i, y = 337 + 12 * roughness(x, .7f);
+        penLine(p, {x, y}, {x + 14, y - 2}, 3, faded);
+    }
+    constexpr Point hub{1311, 211};
+    for (float side : {-1.f, 1.f})
+        penLine(p, hub, {hub.x + side * 19, 318}, 6, ink);
+    for (int i = 0; i < 6; ++i) {
+        const float a = .3f + i * 1.047198f;
+        auto at = [&](float r, float s) {
+            return Point{hub.x + r * std::cos(a) - s * std::sin(a),
+                hub.y + r * std::sin(a) + s * std::cos(a)};
+        };
+        penCurve(p, {hub, at(56, 0), at(50, 15), hub}, 4, ink);
+        penLine(p, at(23, 3), at(53, 6), 7, ink);
+    }
+    p.disk(int(hub.x), int(hub.y), 8, oxide);
+    penLine(p, {1288, 291}, {1332, 291}, 5, ink);
+    penLine(p, {1301, 267}, {1326, 291}, 4, ink);
+    penLine(p, {1326, 291}, {1294, 313}, 4, ink);
+}
+
+std::wstring clock(int minute);
+
+void travelLeaf(Plate& p, const WristState& s) {
+    const auto& roster = *s.company.roster;
+    heading(p, rightPage, 388, L"DAY " + known(roster.day));
+    horizon(p, roster.minute);
+    hourglass(p, {817, 418}, ink, s.paused ? oxide : ochre);
+    p.text(878, 366, 192, 104, clock(roster.minute), 70, s.paused ? oxide : ink);
+    ringed(p, travelTimeBox, s.hover == RoadTime);
+    p.text(1080, 366, 306, 104, known(roster.money) + L" cats", 56, ink, rightAligned);
+    rule(p, rightPage, 476, 620);
+    const wchar_t* names[] = {L"BODY", s.pack ? L"STOW BAG" : L"PACK", L"RIG"};
+    for (unsigned i = 0; i < std::size(travelKeys); ++i) {
+        stampText(p, travelBox(i), names[i], 42, oxide, true);
+        ringed(p, travelBox(i), s.hover == travelKeys[i]);
+    }
+    stampText(p, {rightPage, 612, 166, 58}, L"SQUADS", 42, oxide, false);
+    rule(p, rightPage + 184, 641, 430);
+    for (unsigned i = 0; i < s.company.tabs(); ++i)
+        squadLine(p, s.company.tabBox(i), s.company, i, s.hover == SquadTabKey + i);
 }
 
 void ordersLeaf(Plate& p, const SquadView& view, unsigned hover) {
@@ -206,8 +311,8 @@ void ordersLeaf(Plate& p, const SquadView& view, unsigned hover) {
             hover == OrderKey + order);
     orderKey(
         p, orderBox(OKVR_ORDERS), L"BE THEM", false, view.candidate() >= 0, hover == BecomeKey);
-    stampText(p, {rightPage, 426, 190, 54}, L"SQUADS", 42, oxide, false);
-    stampText(p, mapKeyBox, L"MAP", 42, oxide, true);
+    stampText(p, {rightPage, 422, 166, 54}, L"SQUADS", 42, oxide, false);
+    stampText(p, mapKeyBox, L"MAP", 50, oxide, true);
     ringed(p, mapKeyBox, hover == Map);
     if (view.tabs() > squadTabs)
         pageKey(p, moreSquadsBox, L"MORE", hover == MoreSquads);
@@ -218,14 +323,18 @@ void ordersLeaf(Plate& p, const SquadView& view, unsigned hover) {
     }
 }
 
-void squadPage(Plate& p, const SquadView& view, unsigned hover) {
+void squadPage(Plate& p, const WristState& s) {
+    const auto& view = s.company;
     if (!view.squads()) {
         heading(p, leftPage, 620, L"SQUAD");
         p.text(leftPage, 300, 620, 80, L"Nobody here yet", 50, faded);
         return;
     }
-    peopleLeaf(p, view, hover);
-    ordersLeaf(p, view, hover);
+    peopleLeaf(p, s);
+    if (view.solo())
+        travelLeaf(p, s);
+    else
+        ordersLeaf(p, view, s.hover);
 }
 
 struct TimeLine {
@@ -297,7 +406,7 @@ void helpPage(Plate& p) {
     const Hint right[] = {{L"USE", L"Point at someone or something, right A."},
         {L"MOVE A PAGE", L"Grip to hold, let go to pin. Stick resizes."},
         {L"CARRY", L"While gripping, tap A or X to bring it along."},
-        {L"LOST IT?", L"Turn a forearm over: HOME gathers everything."}};
+        {L"LOST IT?", L"Turn a palm up. HOME gathers your gear."}};
     auto column = [&](int x, const Hint(&hints)[4]) {
         for (int i = 0; i < 4; ++i) {
             const int y = 150 + i * 150;
@@ -316,7 +425,7 @@ void drawPage(Plate& p, const WristState& s) {
     case SkillPage:
         return skillPage(p, s);
     case SquadPage:
-        return squadPage(p, s.company, s.hover);
+        return squadPage(p, s);
     case TimePage:
         return timePage(p, s);
     case RigPage:

@@ -7,10 +7,15 @@
 #include <cstdint>
 
 namespace okvr {
+struct FrameDrawCounts {
+    uint64_t world{}, screen{}, shared{}, compilations{};
+};
+
 struct FrameTimingSample {
     uint64_t frame{};
     double cpuRenderSubmitMs{}, gpuRenderMs{}, cycleMs{};
     bool gpuValid{}, inGame{}, submitted{};
+    FrameDrawCounts draws;
 };
 
 // Optional measurement, with eight outstanding frames and no GPU wait/flush.
@@ -127,7 +132,8 @@ public:
         s.gpuClosed = true;
     }
 
-    void end(ID3D11DeviceContext* context, bool inGame = false, bool submitted = false) {
+    void end(ID3D11DeviceContext* context, bool inGame = false, bool submitted = false,
+        FrameDrawCounts draws = {}) {
         if (active_ < 0 || !context)
             return;
         closeGpu(context);
@@ -138,6 +144,7 @@ public:
             double(now.QuadPart - s.cpuStart.QuadPart) * 1000 / frequency_.QuadPart;
         s.sample.inGame = inGame;
         s.sample.submitted = submitted;
+        s.sample.draws = draws;
         s.pending = true;
         active_ = -1;
     }

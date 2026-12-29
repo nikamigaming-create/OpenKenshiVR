@@ -29,6 +29,29 @@ running game, and warped-shadow box edges gone with cascades. The rows below
 keep their earlier status until each one's own evidence is recorded. No
 physical headset has been used.
 
+### Journal, navigation and comfort verification
+
+On 2026-12-29 UTC the isolated game ran with a disposable vanilla human
+save, ABI 16 and the file-controlled OpenXR simulator. The final pass
+sampled both submitted eyes at 1600 × 1664 per eye. Each record joined the
+input, native game and image frame. Checks rejected a mismatched frame,
+a blank eye and duplicate eyes. These are sparse observations of one body.
+
+| Exercise | Evidence |
+| --- | --- |
+| Solo journal and map | 60 stereo pairs over 34.718 s. Opened the clock and map, dragged a pin, zoomed, returned to the journal, reopened the map, cleared the pin and folded the map. |
+| Arm motion | 73 stereo pairs over 43.922 s. Both arms lifted, turned and lowered under independent head motion. Each bracer appeared in 33 samples with its two supports tied to the solved wrist and elbow. |
+| Earlier development runs | Eight characters, selection across legend pages, Hold and a two-person move. A restart restored the large book and 45° snap. Holding the stick produced one turn. Off suppressed turning. Light and full edge shading returned to zero at rest. |
+
+Separate timing runs at 1280 × 720 per eye on a shared RTX 4070 SUPER
+missed the 11.1 ms budget for 90 Hz. In a prototype comparison, 83 complete
+groups of 64 frames alternated direct vertex and geometry rendering in
+the same scene. The direct world path increased median paired cycle time
+by 1.33 ms in the world and 0.54 ms on the map. The game keeps geometry
+rendering. These measurements describe the comparison build only.
+Physical haptics, headset comfort, sustained frame rate, other outfits
+and broader combat coverage still require validation.
+
 | Feature | Required in-game evidence | Status |
 | --- | --- | --- |
 | Launch and compatibility | Hash-checked executable, loaded adapter, reversible VR mode | Partial: paired staging, active-game guard and disposable-save launch observed; complete recovery/VR exit pending |

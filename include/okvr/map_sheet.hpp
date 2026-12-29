@@ -7,6 +7,7 @@
 #include <array>
 #include <cstring>
 #include <memory>
+#include <optional>
 #include <vector>
 
 // The campaign map: the land lies on the left of the sheet, and the company
@@ -23,6 +24,7 @@ constexpr unsigned ownPiece = OKVR_SQUADS, lonePiece = ownPiece + 1, pieceCount 
 constexpr unsigned PieceKey = SquadKeysEnd;
 
 constexpr unsigned mapRows = 5;
+constexpr SlateBox mapMoreBox{1370, 138, 190, 84}, mapClearBox{1370, 882, 190, 74};
 
 inline SlateBox mapMemberBox(unsigned row) {
     return {legendLeft, 236 + int(row) * 86, legendWidth, 80};
@@ -43,6 +45,13 @@ struct SheetPoint {
 inline float apart(SheetPoint a, SheetPoint b) {
     return std::hypot(a.x - b.x, a.y - b.y);
 }
+
+// An ink mark belongs to the world. Zooming or moving the table never moves it.
+struct Waypoint {
+    float x{}, z{};
+};
+
+enum class MapIntent { None, Mark, Walk, Follow, Select, Cancel };
 
 // The part of the world which the land box shows.
 struct MapView {
@@ -127,7 +136,13 @@ struct MapMark {
 struct MapSheet {
     std::shared_ptr<const MapLand> land;
     std::array<MapMark, pieceCount> marks;
+    std::optional<SheetPoint> pin;
+    MapIntent intent{};
+    unsigned travellers{};
 
-    bool operator==(const MapSheet& b) const { return land == b.land && marks == b.marks; }
+    bool operator==(const MapSheet& b) const {
+        return land == b.land && marks == b.marks && pin == b.pin && intent == b.intent
+            && travellers == b.travellers;
+    }
 };
 } // namespace okvr

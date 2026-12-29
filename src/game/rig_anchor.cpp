@@ -9,7 +9,6 @@
 
 namespace okvr_game {
 namespace {
-const float snapAngle = .5235987756f; // 30 degrees
 const unsigned long long settleTime = 500;
 } // namespace
 
@@ -75,11 +74,10 @@ void RigAnchor::followPosture(
     eyeHeight_ = (body.facing * head_).y;
 }
 
-void RigAnchor::turn(float stick, bool enabled, const Ogre::Vector3& trackedHead) {
-    const int direction = snapTurn_.update(stick, enabled);
-    if (direction)
-        turnTrackingOrigin(
-            heading_, trackedReference_, trackedHead, direction > 0 ? -snapAngle : snapAngle);
+void RigAnchor::turn(float stick, bool enabled, const Ogre::Vector3& trackedHead, unsigned degrees) {
+    const float angle = snapTurn_.angle(stick, enabled, degrees);
+    if (angle)
+        turnTrackingOrigin(heading_, trackedReference_, trackedHead, angle);
 }
 
 RigSpace RigAnchor::trackingSpace(const RigBody& body, float units) const {

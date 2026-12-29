@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include "foley.hpp"
+#include "comfort.hpp"
 #include "haptic_queue.hpp"
+#include "plugin_config.hpp"
 #include "render_scopes.hpp"
 #include "okvr/frame_timing.hpp"
 #include "okvr/ui_space.hpp"
@@ -22,8 +24,7 @@ struct GameGraphics {
 // redirectDraws and finish, in that order, around the game's own rendering.
 class VrSession {
 public:
-    VrSession(const GameGraphics& graphics, bool enabled, float unitsPerMeter, float gripPitch,
-        float gearVolume);
+    VrSession(const GameGraphics& graphics, const PluginConfig& config, std::wstring profile);
 
     // Starts XR when the game is ready for it, and opens the next frame.
     void begin(uint64_t frame, const OkvrGameState& game);
@@ -53,6 +54,7 @@ private:
     void startTiming();
     void reportTiming();
     void deliverHaptics();
+    void saveOptions();
     void describeEyes(OkvrFrameInput& input, float nativeFar);
     void describeHands(OkvrFrameInput& input) const;
     void interact(OkvrFrameInput& input, const OkvrGameState& game);
@@ -73,6 +75,10 @@ private:
     std::unique_ptr<StereoRenderer> stereo_;
     FrameTiming timing_;
     UiSpace ui_;
+    const std::wstring profile_;
+    RigOptions lastOptions_;
+    Background<bool> saving_;
+    MotionVignette vignette_;
     RenderScopes scopes_;
     HapticQueue haptics_;
     std::unique_ptr<Foley> foley_;

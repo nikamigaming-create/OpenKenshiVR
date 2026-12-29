@@ -46,13 +46,16 @@ void UiSpace::carryPlate(OkvrFrameInput& input) {
     if (company_.carried < 0)
         return;
     const auto book = panels.find(target);
+    const auto& hand = input.hands[pointerHand];
+    const auto& signals = signals_.hands[pointerHand];
     const bool overBook = signals_.enabled && pointer.hover && book != panels.end()
-        && book->second.is(OKVR_SURFACE_BOOK) && bookPage_ == SquadPage;
+        && book->second.is(OKVR_SURFACE_BOOK) && bookPage_ == SquadPage && signals.aimUsable
+        && signals.gripUsable && hand.trigger >= 0 && hand.trigger <= 1 && !hand.primary;
     if (overBook && (pointer.held & UseButton)) {
         input.uiInteractionActive = 1;
         return;
     }
-    const bool released = overBook && !triggerPulled(input.hands[pointerHand]);
+    const bool released = overBook && (signals.previousButtons & UseButton) && !triggerPulled(hand);
     letGoOfPlate(released ? keyAt(book->second, pointer.x, pointer.y) : 0, input);
     company_.carried = -1;
 }

@@ -16,6 +16,7 @@ $overrides.OKVR_TEST_START=$null
 $overrides.OKVR_RIG_DIAGNOSTIC_FILE=$null
 $overrides.OKVR_RIG_BONE_INVENTORY=[string][int]$RigBoneInventory.IsPresent
 $overrides.OKVR_RIG_HAND_GEOMETRY=[string][int]$RigHandGeometry.IsPresent
+$overrides.OKVR_RIG_HAND_CURL=$null
 if($PSBoundParameters.ContainsKey('RigHandCurl')){$overrides.OKVR_RIG_HAND_CURL=[string][int]$RigHandCurl.IsPresent}
 $overrides.OKVR_TURRET_AUDIT=[string][int]$TurretAudit.IsPresent
 $overrides.OKVR_FRAME_TIMING=[string][int]$FrameTiming.IsPresent

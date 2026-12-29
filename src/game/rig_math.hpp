@@ -182,6 +182,12 @@ public:
 
     void reset() { armed_ = false; }
 
+    float angle(float stick, bool enabled, unsigned degrees) {
+        const bool allowed = degrees == 15 || degrees == 30 || degrees == 45;
+        const int direction = update(stick, enabled && allowed);
+        return direction ? -direction * (degrees * .01745329252f) : 0.f;
+    }
+
     int update(float stick, bool enabled) {
         // Recovery requires an observed neutral sample in the active context.
         // Holding or reversing a deflection cannot produce repeated turns.

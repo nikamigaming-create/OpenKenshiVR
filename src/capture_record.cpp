@@ -46,9 +46,15 @@ bool finiteFrame(const OkvrFrameInput& input, const OkvrGameState& game) {
 }
 
 bool validSurface(const UiSurface& surface) {
+    for (const auto& b : surface.bands)
+        if ((b.size.x || b.size.y || b.size.z) && !uiBandValid(b))
+            return false;
     const auto& r = surface.preview;
+    const auto& c = surface.course;
     return uiSurfaceValid(surface) && finite(r.left) && finite(r.top) && finite(r.right)
-        && finite(r.bottom) && finite(r.mode) && surface.contactHand <= 2;
+        && finite(r.bottom) && finite(r.mode) && surface.contactHand <= 2
+        && finite(surface.needle.right) && finite(surface.needle.ahead) && finite(c.fromX)
+        && finite(c.fromY) && finite(c.toX) && finite(c.toY) && finite(c.kind);
 }
 
 const char* truth(bool value) {
@@ -108,7 +114,8 @@ void writeFrame(std::ostream& out, const CapturedFrame& c) {
         << ",\"predicted_time_clock\":\"OpenXR XrTime nanoseconds\",\"width\":" << c.width
         << ",\"height\":" << c.height << ",\"in_game\":" << truth(c.game.inGame)
         << ",\"loading\":" << truth(c.game.loading) << ",\"paused\":" << truth(c.game.gamePaused)
-        << ",\"focused\":" << truth(c.input.focused);
+        << ",\"focused\":" << truth(c.input.focused) << ",\"snap_degrees\":" << c.input.snapDegrees
+        << ",\"vignette_opacity\":" << c.vignette;
 }
 
 void writeCharacter(std::ostream& out, const OkvrGameState& game) {
@@ -174,21 +181,42 @@ void writeInventory(std::ostream& out, const OkvrPackState& pack) {
     out << '}';
 }
 
-void writeSurface(std::ostream& out, const UiSurface& surface) {
-    const auto& p = surface.pose;
+void writeLocalPose(std::ostream& out, const Pose& p) {
+    out << "{\"position\":[" << p.position.x << ',' << p.position.y << ',' << p.position.z
+        << "],\"orientation_xyzw\":[" << p.orientation.x << ',' << p.orientation.y << ','
+        << p.orientation.z << ',' << p.orientation.w << "]}";
+}
+
+void writeSurface(std::ostream& out, const UiSurface& surface, bool depth) {
     const auto& r = surface.preview;
     out << "{\"id\":" << surface.id << ",\"shape\":" << unsigned(surface.shape)
         << ",\"capture_id\":" << surface.captureId
-        << ",\"interaction_group\":" << surface.interactionGroup
-        << ",\"pose_xr_local\":{\"position\":[" << p.position.x << ',' << p.position.y << ','
-        << p.position.z << "],\"orientation_xyzw\":[" << p.orientation.x << ',' << p.orientation.y
-        << ',' << p.orientation.z << ',' << p.orientation.w << "]},\"size_meters\":["
-        << surface.widthMeters << ',' << surface.heightMeters << "],\"pixel_extent\":["
-        << surface.widthPixels << ',' << surface.heightPixels << "],\"crop_pixels\":["
-        << surface.cropX << ',' << surface.cropY << ',' << uiWidth(surface) << ','
-        << uiHeight(surface) << ']';
+        << ",\"interaction_group\":" << surface.interactionGroup << ",\"pose_xr_local\":";
+    writeLocalPose(out, surface.pose);
+    out << ",\"size_meters\":[" << surface.widthMeters << ',' << surface.heightMeters
+        << "],\"pixel_extent\":[" << surface.widthPixels << ',' << surface.heightPixels
+        << "],\"crop_pixels\":[" << surface.cropX << ',' << surface.cropY << ',' << uiWidth(surface)
+        << ',' << uiHeight(surface) << ']';
     if (surface.mesh)
         out << ",\"mesh_vertices\":" << surface.mesh->size();
+    if (depth && surface.shape == Shape::Bracer && uiBandValid(surface.bands[0])
+        && uiBandValid(surface.bands[1])) {
+        out << ",\"bands\":";
+        writeList(out, 2, [&](unsigned i) {
+            const auto& band = surface.bands[i];
+            out << "{\"pose_xr_local\":";
+            writeLocalPose(out, band.pose);
+            out << ",\"size_meters\":[" << band.size.x << ',' << band.size.y << ',' << band.size.z
+                << "]}";
+        });
+    }
+    if (surface.needle.right || surface.needle.ahead)
+        out << ",\"compass_right_ahead\":[" << surface.needle.right << ',' << surface.needle.ahead
+            << ']';
+    const auto& c = surface.course;
+    if (c.kind)
+        out << ",\"map_course\":[" << c.fromX << ',' << c.fromY << ',' << c.toX << ',' << c.toY
+            << ',' << c.kind << ']';
     if (surface.contactHand)
         out << ",\"pack_contact_hand\":" << surface.contactHand;
     if (surface.turningFlap)
@@ -205,7 +233,8 @@ void writeInterface(std::ostream& out, const CapturedFrame& c) {
         << ",\"ui_target_id\":" << c.input.uiTargetId
         << ",\"ui_interaction\":" << truth(c.input.uiInteractionActive)
         << ",\"ui_rendered_surfaces\":";
-    writeList(out, c.surfaceCount, [&](unsigned i) { writeSurface(out, c.surfaces[i]); });
+    writeList(
+        out, c.surfaceCount, [&](unsigned i) { writeSurface(out, c.surfaces[i], c.gearDepth); });
 }
 
 void writeImages(std::ostream& out, uint64_t frame) {
@@ -221,11 +250,18 @@ const char* captureProblem(const CapturedFrame& c) {
     if (input.frameId != c.frame || game.frameId != c.frame || input.abi != OKVR_GAME_ABI
         || game.abi != OKVR_GAME_ABI || input.size != sizeof(input) || game.size != sizeof(game))
         return "Eye capture rejected an unmatched input/game/image frame";
-    if (!finiteFrame(input, game))
+    if (!finiteFrame(input, game) || !(c.vignette >= 0 && c.vignette <= 1))
         return "Eye capture rejected non-finite pose or metadata values";
-    if (c.surfaceCount > OKVR_MAX_UI_SURFACES || (c.surfaceCount && !c.surfaces))
+    // The bridge counts windows. The final eyes also contain individual
+    // markers, flags, settlements and the item in the player's hand.
+    constexpr unsigned extras = 2 * (OKVR_SQUADS + 1) + 4;
+    const auto end = game.uiSurfaces + std::min(game.uiSurfaceCount, OKVR_MAX_UI_SURFACES);
+    const bool table =
+        std::any_of(game.uiSurfaces, end, [](const auto& s) { return s.kind == OKVR_SURFACE_MAP; });
+    const unsigned limit = OKVR_MAX_UI_SURFACES + (table ? extras : 0);
+    if (c.surfaceCount > limit || (c.surfaceCount && !c.surfaces))
         return "Eye capture rejected invalid rendered UI surface array";
-    if (!std::all_of(c.surfaces, c.surfaces + c.surfaceCount, validSurface))
+    if (c.surfaceCount && !std::all_of(c.surfaces, c.surfaces + c.surfaceCount, validSurface))
         return "Eye capture rejected invalid rendered UI surface metadata";
     return nullptr;
 }

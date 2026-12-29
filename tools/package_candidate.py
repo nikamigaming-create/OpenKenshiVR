@@ -105,8 +105,17 @@ def validate_gear(data):
         raise ValueError('Gear model size does not match its header')
 
 
+def game_abi():
+    header = (ROOT / 'include/okvr/game_bridge.h').read_text(encoding='utf-8')
+    definitions = re.findall(r'^\s*#define\s+OKVR_GAME_ABI\s+([1-9][0-9]*)u\s*$', header, re.M)
+    if len(definitions) != 1:
+        raise ValueError('Expected one OKVR_GAME_ABI definition in game_bridge.h')
+    return int(definitions[0])
+
+
 def validate_receipt(receipt, revision, modules, gear):
-    if not isinstance(receipt, dict) or receipt.get('schema') != 1 or receipt.get('abi') != 12 or receipt.get('gitCommit') != revision:
+    if (not isinstance(receipt, dict) or receipt.get('schema') != 1
+            or receipt.get('abi') != game_abi() or receipt.get('gitCommit') != revision):
         raise ValueError('Build receipt does not identify this source revision and ABI')
     records = receipt.get('modules')
     if not isinstance(records, list) or len(records) != 2:
@@ -274,10 +283,10 @@ def main():
     for name, data in project.items():
         if name in {'LICENSE', 'THIRD_PARTY.md'} or name.startswith('licenses/'):
             payload[name] = data
-    metadata = {'schema': 1, 'project': 'OpenKenshiVR', 'gitCommit': revision, 'abi': 12,
+    metadata = {'schema': 1, 'project': 'OpenKenshiVR', 'gitCommit': revision, 'abi': receipt['abi'],
                 'status': 'experimental local candidate; not verified as a playable release',
                 'stage': 'experimental-candidate', 'physical_headset': False, 'broad_gameplay': False,
-                'turret_controller_aim_fire': False, 'grip_default': False,
+                'turret_controller_aim_fire': False, 'grip_default': True,
                 'build': receipt, 'sources': [source_record, dependency_record],
                 'supportedGame': {'store': 'Steam', 'sourceVersion': '1.0.68',
                                   'sourceExeMd5': '8A03C256F0DA1555D9CCEB939B41530A',

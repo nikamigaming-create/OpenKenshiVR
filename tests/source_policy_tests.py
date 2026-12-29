@@ -209,11 +209,15 @@ class LaunchWorkflowTests(unittest.TestCase):
         self.root = Path(self.temporary.name)
         scripts = self.root / 'scripts'
         scripts.mkdir()
-        for name in ('run-game.ps1', 'run-simulator.ps1', 'stage-game.ps1', 'stage-build.ps1'):
+        for name in ('run-game.ps1', 'run-simulator.ps1', 'stage-game.ps1', 'stage-build.ps1',
+                     'check-game-run.ps1', 'get-game-abi.ps1'):
             source = (ROOT / 'scripts' / name).read_text(encoding='utf-8-sig')
             if name == 'run-simulator.ps1':
                 source = source.replace('build\\Release\\okvr_probe.exe', 'build\\Release\\mock-probe.ps1')
             (scripts / name).write_text(source, encoding='utf-8')
+        header = self.root / 'include' / 'okvr' / 'game_bridge.h'
+        header.parent.mkdir(parents=True)
+        header.write_text('#define OKVR_GAME_ABI 101u\n', encoding='utf-8')
         game = self.root / 'local' / 'game-run'
         game.mkdir(parents=True)
         (game / 'kenshi_x64.exe').write_bytes(b'fixture: must never execute')
@@ -235,6 +239,7 @@ $env:OKVR_TEST_START='inherited-start'
 $env:OKVR_RIG_DIAGNOSTIC_FILE='inherited-rig'
 $env:OKVR_RIG_BONE_INVENTORY='1'
 $env:OKVR_RIG_HAND_GEOMETRY='1'
+$env:OKVR_RIG_HAND_CURL='0'
 $env:OKVR_TURRET_AUDIT='1'
 $env:OKVR_FRAME_TIMING='1'
 $env:XR_RUNTIME_JSON='parent-runtime'
@@ -243,10 +248,14 @@ $env:OPENXR_SIMULATOR_DATA_DIR='parent-sim-data'
 $env:OPENXR_SIMULATOR_LOG_PATH='parent-sim-log'
 function Start-Process {
     param($FilePath,$ArgumentList,$WorkingDirectory,$WindowStyle,[switch]$PassThru)
+    $global:curl=$env:OKVR_RIG_HAND_CURL
     $global:child=@{save=$env:OKVR_TEST_SAVE;start=$env:OKVR_TEST_START;rig=$env:OKVR_RIG_DIAGNOSTIC_FILE;bones=$env:OKVR_RIG_BONE_INVENTORY;hands=$env:OKVR_RIG_HAND_GEOMETRY;turret=$env:OKVR_TURRET_AUDIT;timing=$env:OKVR_FRAME_TIMING;runtime=$env:XR_RUNTIME_JSON;headless=$env:OPENXR_SIMULATOR_HEADLESS;simData=$env:OPENXR_SIMULATOR_DATA_DIR;simLog=$env:OPENXR_SIMULATOR_LOG_PATH}
     [pscustomobject]@{Id=12345;StartTime=[DateTime]::UtcNow}
 }
 & ./scripts/run-game.ps1
+if($curl -or $env:OKVR_RIG_HAND_CURL -ne '0'){throw 'The default must use native hand closure and restore the shell.'}
+& ./scripts/run-game.ps1 -RigHandCurl:$false
+if($curl -ne '0'){throw 'Explicit open-hand comparison was lost.'}
 if($child.save -or $child.start -or $child.rig -or $child.bones -ne '0' -or $child.hands -ne '0' -or $child.turret -ne '0' -or $child.timing -ne '0') { throw 'Inherited test automation reached the child.' }
 & ./scripts/run-game.ps1 -TestSave 'okvr-test-explicit' -RigBoneInventory -RigHandGeometry -TurretAudit -FrameTiming
 if($child.save -ne 'okvr-test-explicit' -or $child.start -or !$child.rig -or $child.bones -ne '1' -or $child.hands -ne '1' -or $child.turret -ne '1' -or $child.timing -ne '1') { throw 'Explicit test override was not isolated.' }
@@ -355,6 +364,23 @@ function Get-Process {}
 try { & ./scripts/stage-game.ps1 -GameDirectory (Resolve-Path ./owned-game).Path; throw 'Expected missing-pair rejection.' }
 catch { if($_.Exception.Message -ne 'Build is missing OpenKenshiVR_Game.dll'){throw} }
 if(Test-Path ./local/game-run/resources.cfg){throw 'Incomplete pair wrote game configuration.'}
+""")
+
+    def test_staging_and_preflight_follow_the_compiled_header(self):
+        harness = self.staging_fixture()
+        self.run_fixture(harness + r"""
+function Get-Process { param($Name,$Id) if($Id){[pscustomobject]@{ProcessName='steam'}} }
+function Get-ItemProperty { [pscustomobject]@{pid=777} }
+'{"runtime":{"library_path":"./runtime.dll"}}' | Set-Content ./runtime.json
+'fixture' | Set-Content ./runtime.dll
+& ./scripts/stage-build.ps1 -Stereo
+$manifest=Get-Content ./local/game-run/build-manifest.json -Raw | ConvertFrom-Json
+if($manifest.abi -ne 101){throw 'The stage receipt did not read the bridge header.'}
+$result=& ./scripts/check-game-run.ps1 -RuntimeManifest (Resolve-Path ./runtime.json).Path | ConvertFrom-Json
+if(!$result.launch_checks_passed){throw ($result.issues -join ', ')}
+'#define OKVR_GAME_ABI 102u' | Set-Content ./include/okvr/game_bridge.h
+$result=& ./scripts/check-game-run.ps1 -RuntimeManifest (Resolve-Path ./runtime.json).Path | ConvertFrom-Json
+if($result.launch_checks_passed -or $result.issues[0] -notlike '*ABI 102*'){throw 'An obsolete receipt passed.'}
 """)
 
     def simulator_fixture(self, mode):

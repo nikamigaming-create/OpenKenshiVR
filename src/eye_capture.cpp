@@ -158,14 +158,15 @@ void capture(ID3D11DeviceContext* context, ID3D11Texture2D* eyes, CapturedFrame 
 
 void captureEyeImages(ID3D11DeviceContext* context, ID3D11Texture2D* eyes, uint64_t frame,
     uint64_t submitted, const OkvrFrameInput& input, const OkvrGameState& game,
-    const UiSurface* renderedSurfaces, unsigned renderedSurfaceCount, bool gearDepth) noexcept {
+    const UiSurface* renderedSurfaces, unsigned renderedSurfaceCount, bool gearDepth,
+    float vignette) noexcept {
     constexpr uint64_t warmupFrames = 3;
     if (submitted < warmupFrames || !context || !eyes || !due())
         return;
     try {
         capture(context, eyes,
             {frame, submitted, 0, 0, input, game, renderedSurfaces, renderedSurfaceCount,
-                gearDepth});
+                gearDepth, vignette});
     } catch (const std::exception& error) {
         try {
             log("Eye capture failed: %s", error.what());

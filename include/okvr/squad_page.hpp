@@ -42,20 +42,31 @@ inline SlateBox squadBox(unsigned i) {
     return {771 + int(i % 2) * 314, 486 + int(i / 2) * 66, 306, 58};
 }
 
-constexpr SlateBox mapKeyBox{971, 418, 170, 62}, morePeopleBox{436, 42, 230, 66},
-    moreSquadsBox{1161, 426, 230, 54}, disbandBox{46, 300, 620, 92};
+constexpr SlateBox mapKeyBox{948, 420, 208, 62}, mapCardBox{46, 530, 620, 204},
+    morePeopleBox{436, 42, 230, 66}, moreSquadsBox{1171, 424, 220, 56},
+    disbandBox{46, 300, 620, 92};
 
 // The roster as it lies open: which squad, who is picked, and whose name
 // plate is in the hand.
 struct SquadView {
     std::shared_ptr<const OkvrRosterState> roster;
-    unsigned squad{}, peopleSpread{}, squadSpread{};
+    unsigned squad{}, peopleSpread{}, squadSpread{}, mapSpread{};
     Marks picked;
     int carried = -1;
 
     bool operator==(const SquadView& b) const {
         return roster == b.roster && squad == b.squad && peopleSpread == b.peopleSpread
-            && squadSpread == b.squadSpread && picked == b.picked && carried == b.carried;
+            && squadSpread == b.squadSpread && mapSpread == b.mapSpread && picked == b.picked
+            && carried == b.carried;
+    }
+
+    // Vitals can change while the same names are still under the pointer.
+    bool sameList(const SquadView& b) const {
+        const bool same = roster == b.roster
+            || (roster && b.roster && roster->company == b.roster->company
+                && okvr_pack::same(roster->owner, b.roster->owner));
+        return same && squad == b.squad && peopleSpread == b.peopleSpread
+            && squadSpread == b.squadSpread && mapSpread == b.mapSpread && picked == b.picked;
     }
 
     bool isOwner(unsigned member) const {
@@ -71,6 +82,20 @@ struct SquadView {
     }
 
     unsigned squads() const { return roster ? std::min(roster->squadCount, OKVR_SQUADS) : 0; }
+
+    bool mapCard() const { return squad < squads() && people(squad).size() <= 3; }
+
+    bool solo() const {
+        return squad == 0 && squads() == 1 && roster->memberCount == 1
+            && roster->members[0].squad == squad && isOwner(0);
+    }
+
+    SlateBox tabBox(unsigned i) const {
+        auto box = squadBox(i);
+        if (solo())
+            box.y += 198;
+        return box;
+    }
 
     // Every squad, and an empty tab while another one may be formed.
     unsigned tabs() const { return squads() + (roster && squads() < roster->squadLimit); }
@@ -125,7 +150,7 @@ struct SquadView {
 
     void open(unsigned which) {
         squad = which;
-        peopleSpread = 0;
+        peopleSpread = mapSpread = 0;
         picked.reset();
     }
 
@@ -133,10 +158,13 @@ struct SquadView {
     void regroup() {
         carried = -1;
         unsigned which = squad;
-        for (unsigned i = 0; which >= squads() && i < roster->memberCount; ++i)
+        for (unsigned i = 0; which >= squads() && i < std::min(roster->memberCount, OKVR_MEMBERS);
+            ++i)
             if (isOwner(i))
                 which = roster->members[i].squad;
-        open(which);
+        if (squadSpread * squadTabs >= tabs())
+            squadSpread = 0;
+        open(which < squads() ? which : 0);
     }
 
     unsigned hit(int x, int y) const {
@@ -166,7 +194,7 @@ private:
     unsigned tabHit(int x, int y) const {
         for (unsigned cell = 0; cell < squadTabs; ++cell) {
             const unsigned tab = squadSpread * squadTabs + cell;
-            if (squadBox(cell).contains(x, y))
+            if (tabBox(cell).contains(x, y))
                 return (carried < 0 ? tab < squads() + picked.any() : accepts(tab))
                     ? SquadTabKey + tab
                     : 0;

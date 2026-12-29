@@ -48,7 +48,7 @@ Close the isolated game before any staging step. Extract the project source
 archive into a new work directory and the binary archive into a separate package
 directory. Verify the binary files against `RELEASE-MANIFEST.json`, then copy
 only `OpenKenshiVR.dll` and `OpenKenshiVR_Game.dll` into the work directory's
-`build/Release/`. Copy the five `OpenKenshiVR/gear/*.okg` files into
+`build/Release/`. Copy the six `OpenKenshiVR/gear/*.okg` files into
 `build/Release/gear/`. Without them simpler built-in shapes appear. Keep the supplied default INI at `config/OpenKenshiVR.ini`.
 
 Acquire `RE_Kenshi_v0.3.5_loose.zip` from the upstream

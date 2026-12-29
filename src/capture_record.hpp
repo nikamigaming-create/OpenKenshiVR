@@ -14,6 +14,7 @@ struct CapturedFrame {
     const UiSurface* surfaces;
     unsigned surfaceCount;
     bool gearDepth;
+    float vignette{};
 };
 
 // Why this frame cannot be recorded truthfully, or null.

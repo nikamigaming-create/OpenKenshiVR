@@ -45,7 +45,7 @@ private:
     template <class T>
     using ComPtr = Microsoft::WRL::ComPtr<T>;
 
-    void readCurrent();
+    void readCurrent(UINT* pixelInstances = nullptr);
     void releaseCurrent();
     void bind(const Bindings& wanted);
 

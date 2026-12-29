@@ -5,7 +5,7 @@
 #pragma pack(push, 8)
 // This header is shared with the VS2010 adapter. No C++ library objects or
 // ownership cross the module boundary. All matrices are row-major.
-#define OKVR_GAME_ABI 15u
+#define OKVR_GAME_ABI 16u
 #define OKVR_MAX_UI_SURFACES 24u
 
 enum OkvrUiSurfaceKind {
@@ -259,6 +259,7 @@ struct OkvrFrameInput {
     uint32_t slateLine, slateDismiss;
     OkvrSquadRequest squadRequest;
     uint32_t speedRequest; // 1, 2 or 5
+    uint32_t snapDegrees; // Right stick, 0 off or 15, 30, 45 degrees
 };
 
 // What the skin and clothes take up around a solved forearm, in XR local axes

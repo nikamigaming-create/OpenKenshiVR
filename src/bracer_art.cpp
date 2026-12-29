@@ -51,6 +51,22 @@ void drawDial(Plate& p, const WristState& state, const Dial& dial) {
         hot ? lamplight : dial.color);
 }
 
+// The direction mark runs around this scale in the panel shader, so it
+// responds to a head turn even while the worker is setting the distance.
+void compass(Plate& p, const WristState& state) {
+    constexpr int x = 705;
+    for (int i = 0; i < 32; ++i) {
+        const float angle = i * 6.2831853f / 32;
+        const auto at = [&](float radius) {
+            return Point{x + radius * std::sin(angle), dialY - radius * std::cos(angle)};
+        };
+        const bool cardinal = i % 8 == 0;
+        penLine(p, at(163), at(cardinal ? 130.f : 149.f), cardinal ? 9.f : 4.f, sand);
+    }
+    p.stamp(x - 113, dialY - 21, 226, 65, rangeLabel(state.pinMeters), lamplight);
+    p.stamp(x - 90, dialY + 42, 180, 42, state.hover == Squad ? L"SQUAD" : L"PIN", red);
+}
+
 // Pictures etched into the brass, by a hand that had other things to do.
 void etch(Plate& p, float x, float y, const std::vector<std::vector<Point>>& lines) {
     for (const auto& line : lines) {
@@ -112,7 +128,10 @@ void drawKey(Plate& p, const WristState& state, int index, const Key& key) {
 void drawBracer(Plate& p, const WristState& s) {
     p.lay([](Plate& blank) { blank.box(0, 0, wristWidth, wristHeight, iron); });
     drawDial(p, s, {255, s.blood, fullBlood, Body, red, L"BLOOD", L"BODY"});
-    drawDial(p, s, {705, s.hunger, fullHunger, Squad, amber, L"FOOD", L"SQUAD"});
+    if (s.pinMeters >= 0)
+        compass(p, s);
+    else
+        drawDial(p, s, {705, s.hunger, fullHunger, Squad, amber, L"FOOD", L"SQUAD"});
     const Key keys[] = {{L"HOME", false, tentIcon}, {L"PACK", s.pack, packIcon},
         {L"BOOK", s.guide, bookIcon}, {s.paused ? L"PLAY" : L"PAUSE", s.paused, timeIcon}};
     for (int i = 0; i < 4; ++i)

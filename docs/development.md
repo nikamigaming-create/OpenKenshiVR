@@ -170,7 +170,7 @@ installation. This does not verify the renderer-selection dialog in VR.
 Write `local/game-run/captures/capture-request.txt` to request a diagnostic pair.
 The capture runs after a successful `xrEndFrame` and writes
 `pid-P-frame-N-left.bmp`, `pid-P-frame-N-right.bmp`, a matching per-frame JSON,
-and `latest.json`. ABI 15 metadata joins the image, input and game frame IDs,
+and `latest.json`. ABI 16 metadata joins the image, input and game frame IDs,
 predicted XR display time, controller/eye poses, native wrist solve/clamp errors,
 weapon identity, tracking origins and loading/pause state. Physical gear adds
 the rendered surface kind, mesh vertex count and per-eye scene
@@ -179,6 +179,14 @@ dimensions, item identities, quantities, occupied rectangles and any selected
 footprint. Its last field is 1 for hover/return, 2 for fit/merge or 3 for
 a rejection. The optional `pack_contact_hand` is 1 for left and 2 for
 right. During a tab dwell, `turning_flap` replaces the footprint.
+Look for `snap_degrees` and `vignette_opacity` on each frame. The active
+gear can also report `bands` in XR local metres, `compass_right_ahead`
+and `map_course` with two ink coordinates and kind 1 (pin), 2 (walk) or
+3 (follow). Use `-FrameTiming` without readback to measure delivery.
+Each timing sample includes world, screen, shared and shader compilation
+counts from its own frame. Rebuild and stage both DLLs together after a
+bridge change. The staging and package checks read `OKVR_GAME_ABI` from
+`include/okvr/game_bridge.h`.
 See [spatial controls](spatial-ui.md) for the in-game test.
 These are actual final eye images. Capture readback can stall a frame; it is not
 enabled in the normal shipping path and is unsuitable for FPS measurement.

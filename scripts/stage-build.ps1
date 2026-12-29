@@ -3,6 +3,7 @@
 param([switch]$Stereo)
 $ErrorActionPreference='Stop'
 $project=Split-Path $PSScriptRoot -Parent
+$abi=& (Join-Path $PSScriptRoot 'get-game-abi.ps1')
 $stage=[IO.Path]::GetFullPath((Join-Path $project 'local\game-run'))
 $exe=Join-Path $stage 'kenshi_x64.exe'
 if(!(Test-Path -LiteralPath $exe)){throw 'Run stage-game.ps1 once to prepare the isolated installation'}
@@ -28,7 +29,7 @@ foreach($name in $files){
 $config=Get-Content -LiteralPath (Join-Path $project 'config\OpenKenshiVR.ini') -Raw
 if($Stereo){$config=$config -replace 'experimental_stereo=0','experimental_stereo=1'}
 [IO.File]::WriteAllText((Join-Path $candidate 'OpenKenshiVR.ini'),$config)
-$manifest=@{utc=[DateTime]::UtcNow.ToString('o');abi=12;experimental_stereo=$Stereo.IsPresent;game_launched=$false;modules=@()}
+$manifest=@{utc=[DateTime]::UtcNow.ToString('o');abi=$abi;experimental_stereo=$Stereo.IsPresent;game_launched=$false;modules=@()}
 foreach($name in $files){$manifest.modules+=@{file=$name;sha256=(Get-FileHash -LiteralPath (Join-Path $candidate $name) -Algorithm SHA256).Hash}}
 $manifest | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $candidate 'build-manifest.json')
 # Generated models have one fixed slot and are rebuilt, never archived. The

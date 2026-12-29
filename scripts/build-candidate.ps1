@@ -3,6 +3,7 @@
 param([string]$WindowsSdk='C:\Program Files (x86)\Microsoft SDKs\Windows\v7.1A', [string]$Python='python', [string]$Blender)
 $ErrorActionPreference='Stop'
 $project=Split-Path $PSScriptRoot -Parent
+$abi=& (Join-Path $PSScriptRoot 'get-game-abi.ps1')
 $status=& git -C $project status --porcelain --untracked-files=all
 if($LASTEXITCODE -ne 0 -or $status){throw 'Commit intended source and remove nonignored worktree changes before a candidate build.'}
 $revision=& git -C $project rev-parse HEAD
@@ -39,6 +40,6 @@ foreach($name in @('book.okg','bracer.okg','case.okg','map.okg','pack.okg','slat
     $path=Join-Path $project "build\Release\gear\$name"
     $gear+=@{file=$name;sha256=(Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()}
 }
-@{schema=1;gitCommit=$revision;abi=12;utc=[DateTime]::UtcNow.ToString('o');modules=$modules;gear=$gear;commands=@('scripts/build-candidate.ps1: checked dependency source overrides, modern build and CTest','scripts/build-game-adapter.ps1','tools/build_gear.py --size 2048');acceptance='experimental; native and physical headset acceptance are separate'} |
+@{schema=1;gitCommit=$revision;abi=$abi;utc=[DateTime]::UtcNow.ToString('o');modules=$modules;gear=$gear;commands=@('scripts/build-candidate.ps1: checked dependency source overrides, modern build and CTest','scripts/build-game-adapter.ps1','tools/build_gear.py --size 2048');acceptance='experimental; native and physical headset acceptance are separate'} |
     ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $receipt -Encoding UTF8
 Write-Output "Built candidate pair for $revision. Receipt: $receipt. No game staged or launched."

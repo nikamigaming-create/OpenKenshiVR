@@ -26,6 +26,23 @@ struct UiSurface {
 
     unsigned contactHand{}; // 1 left, 2 right, 0 for distance pointing.
     bool turningFlap{};
+
+    // Live details, independent of the worker painting the lettering.
+    struct Course {
+        float fromX{}, fromY{}, toX{}, toY{}; // map pixels
+        float kind{};                         // 1 personal mark, 2 march, 3 follow
+    } course;
+
+    struct Needle {
+        float right{}, ahead{}; // unit vector relative to the viewer, or zero at the mark
+    } needle;
+
+    // The bracer's two non-interactive fasteners. Fixed to the forearm even
+    // while the panel turns on its hinge. Zero width keeps them hidden.
+    struct Band {
+        Pose pose;
+        Vec3 size;
+    } bands[2]{};
 };
 
 inline unsigned uiWidth(const UiSurface& s) {
@@ -41,6 +58,12 @@ inline bool uiPoseValid(Pose p) {
     const float norm = q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w;
     return std::isfinite(p.position.x) && std::isfinite(p.position.y) && std::isfinite(p.position.z)
         && std::isfinite(norm) && std::abs(norm - 1) < .002f;
+}
+
+inline bool uiBandValid(const UiSurface::Band& band) {
+    const auto d = band.size;
+    return d.x > 0 && d.x < .1f && d.y > 0 && d.y < .5f && d.z > 0 && d.z < .5f
+        && uiPoseValid(band.pose);
 }
 
 inline bool uiSurfaceValid(const UiSurface& s) {

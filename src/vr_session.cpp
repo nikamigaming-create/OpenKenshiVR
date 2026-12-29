@@ -32,10 +32,12 @@ bool isPlaying(const OkvrGameState& game) {
 }
 } // namespace
 
-VrSession::VrSession(const GameGraphics& graphics, bool enabled, float unitsPerMeter,
-    float gripPitch, float gearVolume)
-    : graphics_(graphics), unitsPerMeter_(unitsPerMeter), gripPitch_(gripPitch),
-      gearVolume_(gearVolume), enabled_(enabled) {}
+VrSession::VrSession(const GameGraphics& graphics, const PluginConfig& config, std::wstring profile)
+    : graphics_(graphics), unitsPerMeter_(config.unitsPerMeter), gripPitch_(config.gripPitch),
+      gearVolume_(config.gearVolume), enabled_(config.stereo), profile_(std::move(profile)),
+      lastOptions_(readRigOptions(profile_)) {
+    ui_.applyOptions(lastOptions_);
+}
 
 void VrSession::begin(uint64_t frame, const OkvrGameState& game) {
     frame_ = frame;
@@ -73,8 +75,8 @@ void VrSession::start(const OkvrGameState& game) {
 
 void VrSession::startTiming() {
     char wanted[8]{};
-    GetEnvironmentVariableA("OKVR_FRAME_TIMING", wanted, sizeof(wanted));
-    if (std::strcmp(wanted, "1"))
+    if (GetEnvironmentVariableA("OKVR_FRAME_TIMING", wanted, sizeof(wanted)) != 1
+        || wanted[0] != '1')
         return;
     const bool measuring = timing_.initialize(graphics_.device.Get());
     log("Frame timing: enabled=%u; CPU after XR wait through submission; GPU render/UI/copies; "
@@ -86,9 +88,12 @@ void VrSession::reportTiming() {
     FrameTimingSample sample;
     while (timing_.consume(graphics_.context.Get(), sample))
         log("Frame timing: frame=%llu CPU-render-submit-ms=%.4f GPU-render-ms=%.4f "
-            "GPU-valid=%u cycle-ms=%.4f omitted=%llu in-game=%u submitted=%u",
+            "GPU-valid=%u cycle-ms=%.4f omitted=%llu in-game=%u submitted=%u "
+            "world=%llu screen=%llu shared=%llu compiled=%llu",
             sample.frame, sample.cpuRenderSubmitMs, sample.gpuRenderMs, unsigned(sample.gpuValid),
-            sample.cycleMs, timing_.omitted(), unsigned(sample.inGame), unsigned(sample.submitted));
+            sample.cycleMs, timing_.omitted(), unsigned(sample.inGame), unsigned(sample.submitted),
+            sample.draws.world, sample.draws.screen, sample.draws.shared,
+            sample.draws.compilations);
 }
 
 OkvrFrameInput VrSession::input(const OkvrGameState& game) {
@@ -116,7 +121,8 @@ OkvrFrameInput VrSession::input(const OkvrGameState& game) {
 
 void VrSession::deliverHaptics() {
     for (const auto& pulse : haptics_.take())
-        xr_.haptic(pulse.hand, pulse.amplitude, pulse.seconds);
+        if (const float strength = ui_.options().pulse(pulse.amplitude))
+            xr_.haptic(pulse.hand, strength, pulse.seconds);
 }
 
 void VrSession::describeEyes(OkvrFrameInput& input, float nativeFar) {
@@ -163,14 +169,29 @@ void VrSession::interact(OkvrFrameInput& input, const OkvrGameState& game) {
     for (auto& [id, panel] : ui_.panels) {
         auto& surface = panel.surface;
         surface.visible = surface.visible && uiReady_ && stereo_->uiSurfaceReady(surface.captureId);
+        panel.controlsReady = !panel.custom()
+            || (surface.visible && stereo_->uiSurfaceReady(surface.captureId, &panel.art));
     }
     ui_.input(input, seconds);
+    saveOptions();
     respond(ui_.felt, ui_.feltHand);
+}
+
+void VrSession::saveOptions() {
+    // Coalesce rapid presses. No file I/O in the render loop.
+    if (const auto saved = saving_.take(); saved && !*saved)
+        log("Could not save OpenKenshiVR.user.ini, using settings for this session");
+    if (saving_.busy() || lastOptions_ == ui_.options())
+        return;
+    lastOptions_ = ui_.options();
+    saving_.start(std::launch::async,
+        [path = profile_, options = lastOptions_] { return writeRigOptions(path, options); });
 }
 
 void VrSession::respond(Feel feel, unsigned hand) {
     const auto pulse = [&](float amplitude, float seconds) {
-        xr_.haptic(hand, amplitude, seconds);
+        if (const float strength = ui_.options().pulse(amplitude))
+            xr_.haptic(hand, strength, seconds);
     };
     switch (feel) {
     case Feel::Nothing:
@@ -292,7 +313,8 @@ void VrSession::finish(const OkvrGameState& game) {
     auto* context = graphics_.context.Get();
     streamEyeImages(context, eyes, frame_);
     captureEyeImages(context, eyes, frame_, xr_.submittedFrames(), input_, game,
-        drawnSurfaces_.data(), unsigned(drawnSurfaces_.size()), stereo_->stats().gearDepth);
+        drawnSurfaces_.data(), unsigned(drawnSurfaces_.size()), stereo_->stats().gearDepth,
+        vignette_.opacity());
 }
 
 bool VrSession::drawsSucceeded() {
@@ -337,7 +359,8 @@ void VrSession::drawUi(ID3D11Texture2D* eyes, const OkvrGameState& game) {
     drawnSurfaces_.clear();
     uiReady_ =
         stereo_->uiReady() || ui_.panels.count(OKVR_WRIST_ID) || ui_.panels.count(OKVR_SLATE_ID);
-    if (!uiReady_)
+    vignette_.update(input_, game, ui_.options().vignette);
+    if (!uiReady_ && !vignette_.opacity())
         return;
     Mat4 eyeViewProjection[2];
     for (unsigned eye = 0; eye < 2; ++eye)
@@ -355,7 +378,8 @@ void VrSession::drawUi(ID3D11Texture2D* eyes, const OkvrGameState& game) {
     for (const auto& piece : ui_.pieces)
         panels.push_back({piece, {}});
     const UiArms arms = uiArms(game, input_);
-    stereo_->compositeUi(eyes, eyeViewProjection, panels, &arms);
+    const auto forward = rotate(uiPose(input_.head).orientation, {0, 0, -1});
+    stereo_->compositeUi(eyes, eyeViewProjection, panels, &arms, {forward, vignette_.opacity()});
     // The panels which the renderer accepts, in the order it colours them.
     for (auto panel = panels.rbegin(); panel != panels.rend(); ++panel)
         if (uiSurfaceValid(panel->surface) && stereo_->uiSurfaceReady(panel->surface.captureId))
@@ -366,7 +390,11 @@ void VrSession::closeFrame(const OkvrGameState& game) {
     auto* context = graphics_.context.Get();
     timing_.closeGpu(context);
     xr_.end();
-    timing_.end(context, isPlaying(game), presented_);
+    const auto& stats = stereo_->stats();
+    timing_.end(context, isPlaying(game), presented_,
+        presented_ ? FrameDrawCounts{stats.worldDraws, stats.screenDraws, stats.sharedDraws,
+                         stats.shaderCompilations}
+                   : FrameDrawCounts{});
 }
 
 void VrSession::reset() {
@@ -383,8 +411,11 @@ void VrSession::reset() {
     scopes_.clear();
     presented_ = false;
     uiReady_ = false;
+    const auto options = ui_.options();
     ui_ = UiSpace{};
+    ui_.applyOptions(options);
     previousTime_ = 0;
+    vignette_ = {};
     haptics_.take();
 }
 

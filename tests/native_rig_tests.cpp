@@ -342,6 +342,16 @@ int main() {
     turn.update(0, true);
     expect(!turn.update(std::numeric_limits<float>::quiet_NaN(), true) && !turn.update(.9f, true),
         "Invalid stick must disarm snapping until neutral returns");
+    for (unsigned degrees = 15; degrees <= 45; degrees += 15) {
+        const float angle = degrees * .01745329252f;
+        expect(!turn.angle(0, true, degrees) && std::abs(turn.angle(1, true, degrees) + angle) < 1e-6f
+                && !turn.angle(1, true, degrees), "A right snap must turn once by the chosen angle");
+        expect(!turn.angle(0, true, degrees) && std::abs(turn.angle(-1, true, degrees) - angle) < 1e-6f,
+            "Left snap did not mirror the chosen angle");
+    }
+    expect(!turn.angle(0, true, 30) && !turn.angle(1, true, 0) && !turn.angle(1, true, 30)
+            && !turn.angle(0, true, 30) && !turn.angle(1, true, 360),
+        "Off and invalid settings must disarm a held turn");
     for (unsigned side = 0; side < 2; ++side)
         for (int i = 0; i < 64; ++i) {
             const Quaternion basis(Radian(i * .071f), Vector3(1, 2, 3).normalisedCopy());

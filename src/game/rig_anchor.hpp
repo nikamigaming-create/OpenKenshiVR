@@ -25,7 +25,7 @@ public:
         const Ogre::Vector3& trackedHead, const Ogre::Quaternion& trackedView, float units);
     void followPosture(
         const RigBody& body, const CameraLandmark& landmark, int posture, float units);
-    void turn(float stick, bool enabled, const Ogre::Vector3& trackedHead);
+    void turn(float stick, bool enabled, const Ogre::Vector3& trackedHead, unsigned degrees);
 
     RigSpace trackingSpace(const RigBody& body, float units) const;
 

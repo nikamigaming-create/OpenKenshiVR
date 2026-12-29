@@ -9,6 +9,7 @@
 // The flat art worn by the modelled gear. Each sheet is drawn with GDI and
 // then weathered in paintWrist.
 namespace okvr::art {
+std::wstring rangeLabel(int meters);
 constexpr UINT oneLine = DT_SINGLELINE | DT_VCENTER;
 
 // The game's own lettering, read from the player's installation: the worn

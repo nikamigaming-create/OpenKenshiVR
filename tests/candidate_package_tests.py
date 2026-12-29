@@ -9,7 +9,7 @@ import unittest
 import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
-from package_candidate import (GEAR, MODULES, digest, safe_name, selected_dependency, source_bytes,
+from package_candidate import (GEAR, MODULES, digest, game_abi, safe_name, selected_dependency, source_bytes,
                                validate_configuration, validate_gear, validate_pe, validate_receipt,
                                verify_archive, write_archive)
 
@@ -38,11 +38,13 @@ class CandidatePackageTests(unittest.TestCase):
 
     def test_receipt_binds_both_modules_and_exact_commit(self):
         modules = {name: pe_fixture() for name in MODULES}
-        receipt = {'schema': 1, 'abi': 12, 'gitCommit': '1' * 40,
+        receipt = {'schema': 1, 'abi': game_abi(), 'gitCommit': '1' * 40,
                    'modules': [{'file': name, 'sha256': digest(data)} for name, data in modules.items()]}
         gear = {name: gear_fixture() for name in GEAR}
         receipt['gear'] = [{'file': name, 'sha256': digest(data)} for name, data in gear.items()]
         validate_receipt(receipt, '1' * 40, modules, gear)
+        with self.assertRaisesRegex(ValueError, 'ABI'):
+            validate_receipt(dict(receipt, abi=game_abi() - 1), '1' * 40, modules, gear)
         with self.assertRaisesRegex(ValueError, 'Gear model differs'):
             validate_receipt(receipt, '1' * 40, modules, dict(gear, **{GEAR[0]: gear_fixture(vertices=6)}))
         with self.assertRaisesRegex(ValueError, 'exactly the modelled gear'):

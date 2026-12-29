@@ -4,6 +4,7 @@ param([string]$RuntimeManifest,[switch]$UseSystemRuntime)
 $ErrorActionPreference='Stop'
 if($RuntimeManifest -and $UseSystemRuntime){throw 'Choose either -RuntimeManifest or -UseSystemRuntime.'}
 $project=Split-Path $PSScriptRoot -Parent
+$abi=& (Join-Path $PSScriptRoot 'get-game-abi.ps1')
 $run=Join-Path $project 'local\game-run'
 $issues=New-Object 'System.Collections.Generic.List[string]'
 $exe=Join-Path $run 'kenshi_x64.exe'
@@ -12,7 +13,7 @@ elseif((Get-FileHash -LiteralPath $exe -Algorithm MD5).Hash -ne 'DF4A5A7EF8A29DE
 $manifestPath=Join-Path $run 'build-manifest.json'
 $manifest=$null
 if(Test-Path -LiteralPath $manifestPath -PathType Leaf) { $manifest=Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json }
-if(!$manifest -or $manifest.abi -ne 11 -or !$manifest.experimental_stereo) { $issues.Add('Paired stereo build manifest is missing or incompatible; run stage-build.ps1 -Stereo.') }
+if(!$manifest -or $manifest.abi -ne $abi -or !$manifest.experimental_stereo) { $issues.Add("Expected a paired stereo build for ABI $abi. Run stage-build.ps1 -Stereo.") }
 foreach($name in @('OpenKenshiVR.dll','OpenKenshiVR_Game.dll')) {
     $module=Join-Path $run $name
     $record=@($manifest.modules | Where-Object { $_.file -eq $name })

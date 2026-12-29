@@ -64,6 +64,12 @@ The original DLLs/configuration in the workspace are reference inputs and ignore
 The [spatial controls](docs/spatial-ui.md) include a bracer on each arm,
 a field journal, a relief map with carved pieces for your squads, and a physical backpack.
 Turn a forearm over and its bracer swings out with your vitals and keys.
+Press Y to open the journal. On **Squad**, tap **Open Map** or **Map**.
+Tap land to set a personal pin. The red wrist needle points to it even
+after you fold the map. Moving a squad requires picking up a name or piece.
+On **Rig**, choose the journal size, snap angle, vibration and walking
+vignette. Changes are saved beside the plugin in `OpenKenshiVR.user.ini`.
+
 Grip at either shoulder and pull forward to open the pack, or use X or the left
 hip gesture. Grip at the chest to pull out the book. Grip moves a loose object
 and the stick resizes it. Tap A or X while holding it to toggle carry.
@@ -78,7 +84,7 @@ The simulator checks used disposable player characters. Physical headset
 comfort, all equipment combinations and native menu coverage remain open.
 
 Trading opens a case between you and the trader, and conversations and orders
-appear on a slate. All five pieces are original Blender models. In VR the mod
+appear on a slate. All six pieces are original Blender models. In VR the mod
 also switches Kenshi to its cascaded shadows, because the default method shows
 hard edges in a headset's wide view; see `cascade_shadows` in the configuration.
 
@@ -99,7 +105,7 @@ The measured atmosphere defect is corrected in the retained motion take; broader
 world, weather and postprocessing coverage remains unproven. Complete weapon
 coverage and general visual acceptance have not passed.
 
-The native GUI consumer runs after MyGUI's frame event, gated until title-screen initialization completes. It receives bounded POD event packets and cancels stale input. Direct MyGUI shader bindings are captured even outside scene-object scopes. The original HUD is available from the food dial or the book. Native windows retain separate GPU textures and can be pinned to world coordinates. In-game simulator testing has exercised inventory opening, independent panel movement with grip, and the moved window's native close button. Complete drag, scroll, dialogue and menu coverage remains pending. Anatomical alignment, every weapon's lifecycle and physical headset playability remain unverified. Native gameplay actions run on the selected character's simulation update.
+The native GUI consumer runs after MyGUI's frame event, gated until title-screen initialization completes. It receives bounded POD event packets and cancels stale input. Direct MyGUI shader bindings are captured even outside scene-object scopes. The original HUD is available from the book. The food dial opens the squad page. Native windows retain separate GPU textures and can be pinned to world coordinates. In-game simulator testing has exercised inventory opening, independent panel movement with grip, and the moved window's native close button. Complete drag, scroll, dialogue and menu coverage remains pending. Anatomical alignment, every weapon's lifecycle and physical headset playability remain unverified. Native gameplay actions run on the selected character's simulation update.
 
 The isolated launcher supports a private copy of a save whose name starts with `okvr-test-`. It requests that save after menu initialization without desktop input. See [development setup](docs/development.md). Its opt-in capture directory accepts `capture-request.txt` and writes both final eyes plus submission metadata. Diagnostic captures perform CPU readback and must not be used for performance claims.
 

@@ -62,8 +62,10 @@ allocator crosses compiler runtimes. KenshiLib calls use a separate VC100 adapte
 Its bounded render audit has recorded loaded-game scene/quad targets and shaders.
 
 MyGUI binds directly outside object scopes, so vertex-program binding observations
-route its draws into a dedicated surface. A single geometry-stage panel draw puts
-those live pixels in both eyes. Ray interaction uses that panel's same pose and
+route its draws into a dedicated surface. Panels and gear use two vertex
+instances per draw on devices with vertex-stage array indexing. The geometry
+stage provides the fallback. Both routes share the depth prepass, projection
+and eye indices. Ray interaction uses that panel's same pose and
 dimensions. A neutral surround is used for menu-only frames; the desktop mirror
 must never become its own menu background. XR and native GUI consumption start
 after title-screen construction, because construction-time renders can rebuild fonts.

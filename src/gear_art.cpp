@@ -10,6 +10,18 @@
 #include <vector>
 
 namespace okvr::art {
+std::wstring rangeLabel(int meters) {
+    if (meters < 0)
+        return L"--";
+    if (!meters)
+        return L"HERE";
+    if (meters < 1000)
+        return std::to_wstring(meters) + L" M";
+    const int tenths = meters / 100 % 10;
+    return std::to_wstring(meters / 1000) + (tenths ? L"." + std::to_wstring(tenths) : L"")
+        + L" KM";
+}
+
 namespace {
 // Kenshi starts in its own folder. Without the files Windows substitutes a
 // serif, which keeps every page readable.

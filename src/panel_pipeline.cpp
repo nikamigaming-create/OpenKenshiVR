@@ -3,10 +3,11 @@
 #include "d3d_check.hpp"
 #include "panel_shader.hpp"
 #include "shader_listing.hpp"
+#include <d3d11_3.h>
 
 namespace okvr {
-PanelPipeline::PanelPipeline(ID3D11Device* device) {
-    createShaders(device);
+PanelPipeline::PanelPipeline(ID3D11Device* device, bool allowInstancing) {
+    createShaders(device, allowInstancing);
     D3D11_BUFFER_DESC buffer{};
     buffer.ByteWidth = sizeof(PanelConstants);
     buffer.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
@@ -16,12 +17,17 @@ PanelPipeline::PanelPipeline(ID3D11Device* device) {
     createSampling(device);
 }
 
-void PanelPipeline::createShaders(ID3D11Device* device) {
+void PanelPipeline::createShaders(ID3D11Device* device, bool allowInstancing) {
     auto compile = [](const char* entry, const char* profile) {
         return dxbc::compile(panelShader, "OpenKenshiVR live menu surface", entry, profile);
     };
-    const auto gear = compile("gearVertex", "vs_4_0"), plane = compile("vertex", "vs_4_0"),
-               geometry = compile("geometry", "gs_5_0"), pixel = compile("pixel", "ps_4_0");
+    D3D11_FEATURE_DATA_D3D11_OPTIONS3 features{};
+    const bool direct = allowInstancing
+        && SUCCEEDED(device->CheckFeatureSupport(D3D11_FEATURE_D3D11_OPTIONS3, &features, sizeof(features)))
+        && features.VPAndRTArrayIndexFromAnyShaderFeedingRasterizer;
+    const auto gear = direct ? compile("stereoGear", "vs_5_0") : compile("gearVertex", "vs_4_0");
+    const auto plane = direct ? compile("stereoPlane", "vs_5_0") : compile("vertex", "vs_4_0");
+    const auto pixel = compile("pixel", "ps_4_0"), depth = compile("visibility", "ps_4_0");
     check(device->CreateVertexShader(
               gear->GetBufferPointer(), gear->GetBufferSize(), nullptr, &gearVertex),
         "Gear VS");
@@ -36,12 +42,22 @@ void PanelPipeline::createShaders(ID3D11Device* device) {
     check(device->CreateVertexShader(
               plane->GetBufferPointer(), plane->GetBufferSize(), nullptr, &planeVertex),
         "Panel VS");
-    check(device->CreateGeometryShader(
-              geometry->GetBufferPointer(), geometry->GetBufferSize(), nullptr, &bothEyes),
-        "Panel GS");
+    if (!direct) {
+        const auto geometry = compile("geometry", "gs_5_0");
+        check(device->CreateGeometryShader(
+                  geometry->GetBufferPointer(), geometry->GetBufferSize(), nullptr, &bothEyes),
+            "Panel GS");
+    }
+    check(device->CreatePixelShader(
+              depth->GetBufferPointer(), depth->GetBufferSize(), nullptr, &visibility),
+        "Panel depth PS");
     check(device->CreatePixelShader(
               pixel->GetBufferPointer(), pixel->GetBufferSize(), nullptr, &surface),
         "Panel PS");
+    const auto fade = compile("vignette", "ps_4_0");
+    check(device->CreatePixelShader(
+              fade->GetBufferPointer(), fade->GetBufferSize(), nullptr, &vignette),
+        "Motion vignette PS");
 }
 
 // MyGUI draws straight alpha. What it leaves in a capture is premultiplied.

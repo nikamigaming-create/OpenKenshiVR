@@ -764,8 +764,112 @@ void artArrivesLate(Gpu& g) {
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
     text.hover = 1;
-    for (int i = 0; i < 50; ++i)
+    for (int i = 0; i < 50; ++i) {
         require(frame(), "The page vanished while it was painted again");
+        require(renderer.uiSurfaceReady(page.captureId, &text),
+            "A highlight blocked the keys on an unchanged page");
+    }
+    const auto first = text;
+    text.page = okvr::SquadPage;
+    require(!renderer.uiSurfaceReady(page.captureId, &text),
+        "A new page accepted a press through the old lettering");
+    while (!renderer.uiSurfaceReady(page.captureId, &text)) {
+        require(frame() && ++frames < 4000, "The visible page never caught up to the keys");
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    require(!renderer.uiSurfaceReady(page.captureId, &first), "The old page remained actionable");
+}
+
+// Magnify a small patch of the bracer and map. Project it to different
+// halves of the two layers, then turn the needle and move the destination
+// without changing a single pixel in the painted texture.
+void liveNavigation(Gpu& g) {
+    D3D11_TEXTURE2D_DESC desc{};
+    desc.Width = desc.Height = 32;
+    desc.ArraySize = 2;
+    desc.MipLevels = desc.SampleDesc.Count = 1;
+    desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    desc.BindFlags = D3D11_BIND_RENDER_TARGET;
+    ComPtr<ID3D11Texture2D> eyes;
+    ComPtr<ID3D11RenderTargetView> out;
+    check(g.device->CreateTexture2D(&desc, nullptr, &eyes), "Navigation eyes");
+    check(g.device->CreateRenderTargetView(eyes.Get(), nullptr, &out), "Navigation layers");
+    okvr::Mat4 view[2]{};
+    for (auto& matrix : view)
+        for (int i = 0; i < 4; ++i)
+            matrix.m[i][i] = 1;
+    view[0].m[0][3] = -.5f;
+    view[1].m[0][3] = .5f;
+    const auto samples = [&](bool instanced) {
+        okvr::UiRenderer renderer(g.device.Get(), std::launch::deferred, instanced);
+        std::vector<uint32_t> colors;
+        // Deliberately offset lens centres. A vignette around the middle
+        // pixel of each layer would obscure the same forward direction.
+        okvr::Mat4 asymmetric[2];
+        for (unsigned i = 0; i < 2; ++i) {
+            const okvr::Fov lens{i ? -.27f : -1.08f, i ? 1.08f : .27f, .8f, -.8f};
+            asymmetric[i] = multiply(
+                projection(lens, .03f, 100.f, true), okvr::view({{i ? .032f : -.032f, 0, 0}, {}}));
+        }
+        const float white[4] = {1, 1, 1, 1};
+        g.context->ClearRenderTargetView(out.Get(), white);
+        renderer.beginFrame();
+        renderer.composite(eyes.Get(), asymmetric, {}, nullptr, nullptr, {{0, 0, -1}, .96f});
+        for (unsigned i = 0; i < 2; ++i) {
+            const auto middle = g.pixel(eyes.Get(), i, i ? 4 : 27, 16);
+            const auto rim = g.pixel(eyes.Get(), i, i ? 31 : 0, 16);
+            require(middle == 0xffffffff && (rim & 255) < 28 && (rim >> 24) == 255,
+                "The moving vignette covered the gaze or missed the lens edge");
+            colors.push_back(rim);
+        }
+        g.context->ClearRenderTargetView(out.Get(), white);
+        renderer.beginFrame();
+        renderer.composite(eyes.Get(), asymmetric, std::vector<okvr::UiDraw>{});
+        for (unsigned i = 0; i < 2; ++i)
+            require(g.pixel(eyes.Get(), i, i ? 31 : 0, 16) == 0xffffffff,
+                "An idle frame inherited a motion vignette");
+        for (bool map : {false, true}) {
+            okvr::UiSurface s;
+            s.shape = map ? okvr::Shape::Map : okvr::Shape::Bracer;
+            s.id = s.captureId = map ? OKVR_MAP_ID : OKVR_WRIST_ID;
+            s.widthMeters = s.heightMeters = 1;
+            s.widthPixels = map ? okvr::mapWidth : okvr::wristWidth;
+            s.heightPixels = map ? okvr::mapHeight : okvr::wristHeight;
+            auto patch = std::make_shared<okvr::Mesh>();
+            for (int corner : {0, 1, 2, 2, 1, 3}) {
+                const float x = float(corner & 1) - .5f, y = float(corner >> 1) - .5f;
+                patch->push_back({{x, -y, .5f}, ((map ? 428 : 705) + 16 * x) / s.widthPixels,
+                    ((map ? 400 : 90) + 16 * y) / s.heightPixels, 0});
+            }
+            s.mesh = patch;
+            okvr::WristState face;
+            if (map)
+                face.map = std::make_shared<okvr::MapSheet>();
+            face.pinMeters = 300;
+            for (bool moved : {false, true}) {
+                if (map)
+                    s.course = {100, 100, moved ? 700.f : 400.f, 400, 1};
+                else
+                    s.needle = {0, moved ? -1.f : 1.f};
+                renderer.beginFrame();
+                const float empty[4]{};
+                g.context->ClearRenderTargetView(out.Get(), empty);
+                renderer.composite(eyes.Get(), view, std::vector<okvr::UiDraw>{{s, {}, &face}});
+                for (unsigned eye = 0; eye < 2; ++eye) {
+                    const unsigned x = eye ? 24 : 8;
+                    const auto color = g.pixel(eyes.Get(), eye, x, 16);
+                    require((color >> 24) == 255 && !g.pixel(eyes.Get(), eye, 32 - x, 16),
+                        "Navigation appeared in the wrong eye or at the wrong projection");
+                    if (moved)
+                        require(
+                            color != colors[colors.size() - 2], "Navigation froze on a repaint");
+                    colors.push_back(color);
+                }
+            }
+        }
+        return colors;
+    };
+    require(samples(false) == samples(true), "Vertex and geometry stereo navigation disagree");
 }
 
 // What the game would read back from the pipeline.
@@ -776,6 +880,8 @@ struct NativeState {
     ComPtr<ID3D11PixelShader> pixel;
     ComPtr<ID3D11GeometryShader> geometry;
     ComPtr<ID3D11Buffer> constants;
+    ComPtr<ID3D11VertexShader> vertex;
+    ComPtr<ID3D11Buffer> vertexConstants, geometryConstants;
 
     explicit NativeState(ID3D11DeviceContext* context) {
         context->OMGetRenderTargets(1, &color, &depth);
@@ -783,12 +889,16 @@ struct NativeState {
         context->PSGetShader(&pixel, nullptr, nullptr);
         context->GSGetShader(&geometry, nullptr, nullptr);
         context->PSGetConstantBuffers(13, 1, &constants);
+        context->VSGetShader(&vertex, nullptr, nullptr);
+        context->VSGetConstantBuffers(13, 1, &vertexConstants);
+        context->GSGetConstantBuffers(13, 1, &geometryConstants);
     }
 
     bool operator==(const NativeState& o) const {
         return color == o.color && depth == o.depth && resources[0] == o.resources[0]
             && resources[1] == o.resources[1] && resources[2] == o.resources[2] && pixel == o.pixel
-            && geometry == o.geometry && constants == o.constants;
+            && geometry == o.geometry && constants == o.constants && vertex == o.vertex
+            && vertexConstants == o.vertexConstants && geometryConstants == o.geometryConstants;
     }
 };
 
@@ -1154,6 +1264,8 @@ int main(int argc, char** argv) {
         frameLightingFreshness(g);
         changesBetweenDraws(g);
         artArrivesLate(g);
+        if (!g.intercepted)
+            liveNavigation(g);
         const auto before = g.calls;
         g.context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_LINELIST);
         bool rejected = false;

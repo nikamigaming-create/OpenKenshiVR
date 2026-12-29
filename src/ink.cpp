@@ -273,4 +273,23 @@ void leatherTag(Plate& plate, const SlateBox& at, const std::wstring& text, int 
             penLine(plate, {float(x), float(y)}, {float(x + 11), y + 1.f}, 3.5f, sand);
     plate.tilted(at.x + at.w / 2, at.y + at.h / 2, at.w - 34, text, size, hot ? iron : sand, 0);
 }
+void compassRose(Plate& p, Point center) {
+    for (unsigned i = 0; i < 16; ++i) {
+        const float a = i * .39269908f;
+        const auto at = [&](float along, float side = 0) {
+            return Point{center.x + along * std::sin(a) + side * std::cos(a),
+                center.y - along * std::cos(a) + side * std::sin(a)};
+        };
+        if (i % 2) {
+            penLine(p, at(46), at(52), 4, faded);
+            continue;
+        }
+        const float reach = i == 0 ? 74.f : i % 4 ? 36.f : 61.f;
+        const auto color = i == 0 ? bloodInk : ink;
+        penCurve(p, {center, at(12, -9), at(reach), at(12, 9), center}, 3, color);
+        penLine(p, at(10, 4), at(reach - 3), 6, color);
+    }
+    metalRing(p, center, 0, 10, ochre);
+    p.stamp(int(center.x) - 40, int(center.y) - 94, 80, 46, L"N", ink);
+}
 } // namespace okvr::art

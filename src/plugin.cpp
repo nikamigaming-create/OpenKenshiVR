@@ -60,8 +60,8 @@ struct GameView {
 
 struct Plugin {
     Plugin(std::wstring home, const PluginConfig& config)
-        : directory(std::move(home)),
-          vr(graphics, config.stereo, config.unitsPerMeter, config.gripPitch, config.gearVolume) {}
+        : directory(std::move(home)), vr(graphics, config, directory + L"\\OpenKenshiVR.user.ini") {
+    }
 
     const std::wstring directory;
     Ogre ogre;

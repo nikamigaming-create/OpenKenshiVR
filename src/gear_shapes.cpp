@@ -5,6 +5,37 @@
 #include "okvr/wrist.hpp"
 
 namespace okvr::gear {
+// A finger-wide stitched leather band. X runs along the arm. Its two
+// transverse diameters are fitted to the wearer at draw time.
+Mesh buildBand() {
+    MeshBuilder b;
+    const auto point = [](float x, float a, float r) {
+        return Vec3{x, r * std::sin(a), r * std::cos(a)};
+    };
+    const auto strip = [&](float x, float w, float r0, float r1, uint32_t color) {
+        b.patch(1, 40, color,
+            [&](float u, float v) { return point(x + w * u, 2 * pi * v, r0 + u * (r1 - r0)); });
+    };
+    strip(-.5f, 1, .46f, .46f, edge);
+    strip(-.42f, .84f, .5f, .5f, hide);
+    for (float side : {-1.f, 1.f}) {
+        strip(side * .5f, 0, .46f, .489f, edge);
+        strip(side * .5f, -side * .08f, .489f, .5f, rgb(0x815539));
+        for (int i = 0; i < 44; ++i)
+            b.patch(1, 1, rgb(0xc49960), [&](float u, float v) {
+                return point(side * (.31f + .05f * u), 2 * pi * (i + .56f * v) / 44, .504f);
+            });
+        // Brass keepers just beyond the sides of the dial plate.
+        b.patch(1, 4, brass, [&](float u, float v) {
+            return point(u - .5f, side * (.96f + .16f * v), .504f + .021f * std::sin(pi * v));
+        });
+        b.patch(1, 2, edge, [&](float u, float v) {
+            return point(.54f * u - .27f, side * (1.f + .08f * v), .527f);
+        });
+    }
+    return std::move(b.m);
+}
+
 // Laid out like the modelled one in tools/gear_blender.py.
 Mesh buildBracer() {
     constexpr float tall = 2.25f;

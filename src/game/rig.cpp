@@ -97,7 +97,7 @@ bool anchorToBody(
         arms.forgetRoll();
     }
     anchor.followPosture(body, landmark, posture, units);
-    anchor.turn(input.hands[1].stickX, mayTurn(input, state), head);
+    anchor.turn(input.hands[1].stickX, mayTurn(input, state), head, input.snapDegrees);
     return true;
 }
 

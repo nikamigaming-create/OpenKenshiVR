@@ -22,11 +22,11 @@ struct TrackingSpace {
 // Where things are set down: low in front of the reader, tilted like a desk,
 // at the reach and height chosen in the journal.
 struct Desk {
-    unsigned reach = 1, height = 1;
+    RigOptions options;
 
     Pose place(Pose head, float x, float depth, float raise = 0) const;
     // On an arc around the reader, to the right for side 1 and left for -1.
-    Pose beside(Pose head, float side, float angle = .43f) const;
+    Pose beside(Pose head, float side, float separation) const;
     // Flatter than anything else, so that pieces can stand on it.
     Pose table(Pose head) const;
 };
@@ -44,6 +44,7 @@ public:
         bool carried{};        // Travels with the player instead of standing in the world
         bool pulledVisible{};  // Shown while it hangs from a hand
         bool wristPublished{}; // Was readable in the last rendered frame
+        bool controlsReady = true; // Keys still correspond to the ink in the last image
         bool presented{};      // The forearm is turned over to be read
         float unfolded{};      // How far the bracer has swung out, up to one
         unsigned arm{};
@@ -77,6 +78,9 @@ public:
 
     // Models are built by workers, unless their work is deferred.
     explicit UiSpace(std::launch work = std::launch::async) : work_(work) {}
+
+    const RigOptions& options() const { return desk_.options; }
+    void applyOptions(const RigOptions& rig) { desk_.options = rig; }
 
     std::map<uint64_t, Panel> panels;
     UiPointerResult pointer;
@@ -130,7 +134,7 @@ private:
         const OkvrFrameInput& input, unsigned& windows);
     Pose openingPlace(const OkvrGameState& game, const OkvrUiSurfaceInfo& info,
         const OkvrFrameInput& input, unsigned& windows);
-    Pose besideJournal(Pose head);
+    Pose besideJournal(Pose head, float windowWidth);
     void seat(Panel& opening, Pose head);
     void describe(Panel& p, const OkvrUiSurfaceInfo& info, const OkvrFrameInput& input) const;
     void refreshContents(Panel& p, const OkvrGameState& game);
@@ -201,10 +205,11 @@ private:
     void openMap();
     void closeMap();
     void pressMap(unsigned key, OkvrFrameInput& input);
-    void pickUp(unsigned piece);
+    void pickUp(unsigned piece, const OkvrHandInput& hand);
     void pickUpPerson(unsigned member);
     void carryPiece(OkvrFrameInput& input);
     void hangPiece(const UiSurface& sheet, const OkvrFrameInput& input);
+    MapIntent dropIntent(const MapBoard::Held& held) const;
     void putDown(const MapBoard::Held& dropped, OkvrFrameInput& input);
 
     // The source item stays in Kenshi until release. Only the render mesh
@@ -249,7 +254,6 @@ private:
     bool hudOpen_{}, bookOpen_{}, mapOpen_{};
     unsigned bookPage_ = SquadPage;
     unsigned packPage_{}, stockPage_{};
-    unsigned bracersWorn_ = 3; // One bit for each arm
 
     unsigned& pageOf(const Panel& p) { return p.is(OKVR_SURFACE_TRADE) ? stockPage_ : packPage_; }
 

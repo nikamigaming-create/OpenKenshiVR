@@ -50,16 +50,6 @@ Bindings original(const Bindings& current, const Bindings& stereo, const Binding
         original(current.pixelConstants, stereo.pixelConstants, native.pixelConstants)};
 }
 
-void requireNoShaderClasses(ID3D11DeviceContext* context) {
-    ComPtr<ID3D11VertexShader> vertex;
-    ComPtr<ID3D11PixelShader> pixel;
-    UINT vertexInstances = 0, pixelInstances = 0;
-    context->VSGetShader(&vertex, nullptr, &vertexInstances);
-    context->PSGetShader(&pixel, nullptr, &pixelInstances);
-    if (vertexInstances || pixelInstances)
-        throw std::runtime_error("Shader class instances need a stereo adapter");
-}
-
 void requireNoTessellation(ID3D11DeviceContext* context) {
     ComPtr<ID3D11HullShader> hull;
     ComPtr<ID3D11DomainShader> domain;
@@ -105,9 +95,9 @@ void StereoBindings::releaseCurrent() {
     release(current_.pixelConstants);
 }
 
-void StereoBindings::readCurrent() {
+void StereoBindings::readCurrent(UINT* pixelInstances) {
     releaseCurrent();
-    context_->PSGetShader(&current_.pixel, nullptr, nullptr);
+    context_->PSGetShader(&current_.pixel, nullptr, pixelInstances);
     context_->GSGetShader(&current_.geometry, nullptr, nullptr);
     context_->GSGetConstantBuffers(stereoSlot, 1, &current_.geometryConstants);
     context_->PSGetConstantBuffers(stereoSlot, 1, &current_.pixelConstants);
@@ -116,12 +106,14 @@ void StereoBindings::readCurrent() {
 }
 
 const Bindings& StereoBindings::read() {
-    context_->VSGetShader(vertex_.ReleaseAndGetAddressOf(), nullptr, nullptr);
-    readCurrent();
+    UINT vertexInstances = 0, pixelInstances = 0;
+    context_->VSGetShader(vertex_.ReleaseAndGetAddressOf(), nullptr, &vertexInstances);
+    readCurrent(&pixelInstances);
     native_ = original(current_, stereo_, native_);
     if (native_.geometry)
         throw std::runtime_error("An existing geometry stage requires a stereo adapter");
-    requireNoShaderClasses(context_);
+    if (vertexInstances || pixelInstances)
+        throw std::runtime_error("Shader class instances need a stereo adapter");
     requireNoTessellation(context_);
     requireTriangles(context_);
     requireNoSideEffects(context_);

@@ -38,6 +38,8 @@ void hourglass(Plate& plate, Point middle, COLORREF color, COLORREF grains);
 // A worn metal disc, or a ring around an inner radius, lit from the upper left.
 void metalRing(Plate& plate, Point middle, float inner, float outer, COLORREF color);
 
+void compassRose(Plate& plate, Point center);
+
 // Counting strokes in fives.
 void tally(Plate& plate, int x, int y, int height, int count, COLORREF color);
 

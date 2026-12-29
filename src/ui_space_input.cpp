@@ -133,6 +133,7 @@ void UiSpace::input(OkvrFrameInput& input, float seconds) {
     if (lift_.id)
         input.packHeldMask = 1u << lift_.hand;
     wasCustom_ = custom;
+    input.snapDegrees = options().snapDegrees;
 }
 
 unsigned UiSpace::keyAt(const Panel& p, int x, int y) const {
@@ -143,8 +144,12 @@ unsigned UiSpace::keyAt(const Panel& p, int x, int y) const {
     if (p.is(OKVR_SURFACE_BOOK))
         return bookHit(x, y, bookPage_, company_);
     if (p.is(OKVR_SURFACE_MAP)) {
+        if (board_.changingView() && landBox.contains(x, y))
+            return 0;
         const unsigned piece = board_.pieceAt({float(x), float(y)});
-        return piece < pieceCount ? PieceKey + piece : mapHit(x, y, board_.view().step, company_);
+        return piece < pieceCount
+            ? PieceKey + piece
+            : mapHit(x, y, board_.view().step, company_, board_.pin.has_value());
     }
     return wristHit(x, y);
 }
@@ -393,8 +398,11 @@ void UiSpace::choosePointer(const OkvrFrameInput& input, const Aim (&aims)[2]) {
             support(panels.at(aim.panel), pointerHand, grip);
     }
     const Aim& aim = aims[pointerHand];
-    if (!aim.hit)
+    if (!aim.hit) {
+        if (!pointer.captured && !grabbed_)
+            target = 0;
         return;
+    }
     // Preserve cross-window drag within the native domain only.
     const auto held = panels.find(target);
     if (!pointer.captured
@@ -479,6 +487,15 @@ void UiSpace::movePointer(
 }
 
 void UiSpace::pressKeys(Panel& p, OkvrFrameInput& input, Pose ray) {
+    // Keep the panel in the way while its new layout is being painted.
+    // Suppress only new presses, so an ongoing drag can still release.
+    if (!p.controlsReady || (p.is(OKVR_SURFACE_SLATE) && p.art.slate != p.sheet))
+        return;
+    if ((p.is(OKVR_SURFACE_MAP) || (p.is(OKVR_SURFACE_BOOK) && bookPage_ == SquadPage))
+        && !p.art.company.sameList(company_))
+        return;
+    if (p.is(OKVR_SURFACE_MAP) && (!p.art.map || p.art.map->land != board_.land()))
+        return;
     for (const auto& event : pointer.events) {
         if (event.kind != UiEventKind::Down || event.value)
             continue;
@@ -493,7 +510,9 @@ void UiSpace::pressKeys(Panel& p, OkvrFrameInput& input, Pose ray) {
         if (!key || (hudKey && !wrist.hasHud))
             continue;
         pressedKey_ = key;
-        const bool turns = key == Next || key == Previous || key == MapNear || key == MapFar;
+        const bool turns = key == Next || key == Previous || key == MapNear || key == MapFar
+            || key == MorePeople || key == MoreSquads || key == Body || key == Squad
+            || key == RoadTime || key == AdjustGear;
         const bool slate = p.is(OKVR_SURFACE_SLATE); // whose keys are its lines
         feel(pointerHand, turns && !slate ? Feel::Page : Feel::Tap);
         if (slate)
@@ -567,6 +586,12 @@ void UiSpace::pressGuide(Panel& p, unsigned key, OkvrFrameInput& input) {
     case Body:
         turnTo(BodyPage);
         break;
+    case RoadTime:
+        turnTo(TimePage);
+        break;
+    case AdjustGear:
+        turnTo(RigPage);
+        break;
     case Squad:
         turnTo(SquadPage);
         break;
@@ -586,10 +611,10 @@ void UiSpace::pressGuide(Panel& p, unsigned key, OkvrFrameInput& input) {
         input.speedRequest = 5;
         break;
     case ArmLeft:
-        bracersWorn_ ^= 1u;
+        desk_.options.arms ^= 1u;
         break;
     case ArmRight:
-        bracersWorn_ ^= 2u;
+        desk_.options.arms ^= 2u;
         break;
     case Carry:
         toggleCarried(p);
@@ -598,12 +623,25 @@ void UiSpace::pressGuide(Panel& p, unsigned key, OkvrFrameInput& input) {
         openMap();
         break;
     case Reach:
-        desk_.reach = (desk_.reach + 1) % 3;
+        desk_.options.reach = (options().reach + 1) % 3;
         recall(uiPose(input.head));
         break;
     case Height:
-        desk_.height = (desk_.height + 1) % 3;
+        desk_.options.height = (options().height + 1) % 3;
         recall(uiPose(input.head));
+        break;
+    case Reading:
+        desk_.options.reading = (options().reading + 1) % 3;
+        p.zoom = 1;
+        break;
+    case Snap:
+        desk_.options.cycleTurn();
+        break;
+    case Vibration:
+        desk_.options.vibration = (options().vibration + 1) % 3;
+        break;
+    case Vignette:
+        desk_.options.vignette = (options().vignette + 1) % 3;
         break;
     case Recall:
         recall(uiPose(input.head));

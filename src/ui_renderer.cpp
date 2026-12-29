@@ -2,6 +2,7 @@
 #include "okvr/ui_renderer.hpp"
 #include "d3d_check.hpp"
 #include "finish_textures.hpp"
+#include "gear_shapes.hpp"
 #include "okvr/background.hpp"
 #include "panel_pipeline.hpp"
 #include "panel_shader.hpp"
@@ -209,7 +210,8 @@ struct UiRenderer::Impl {
     EyeOutput output;
     uint64_t frame = 1, selected = 0;
 
-    Impl(ID3D11Device* d, std::launch w) : device(d), work(w), pipeline(d), finishes(d, w) {
+    Impl(ID3D11Device* d, std::launch w, bool allowInstancing)
+        : device(d), work(w), pipeline(d, allowInstancing), finishes(d, w) {
         d->GetImmediateContext(&context);
     }
 
@@ -218,9 +220,12 @@ struct UiRenderer::Impl {
         return capture.touched == frame && capture.image.texture;
     }
 
-    bool ready(uint64_t id) const {
+    bool ready(uint64_t id, const WristState* controls = nullptr) const {
         const auto found = captures.find(id);
-        return found != captures.end() && live(found->second);
+        if (found == captures.end() || !live(found->second))
+            return false;
+        const auto& art = found->second.art;
+        return !controls || (art && art->sameControls(*controls));
     }
 
     void create(Image& image, UINT width, UINT height, bool mipmaps) {
@@ -266,8 +271,12 @@ struct UiRenderer::Impl {
         if (!capture.painting.busy() && capture.art != art)
             capture.painting.start(work, [art] { return Painting{art, paintWrist(art)}; });
         auto painted = capture.painting.take();
-        if (!painted)
+        if (!painted || capture.art == art)
             return;
+        // Do not leave the worker idle for a frame when the player turned
+        // the page again before it finished painting.
+        if (painted->art != art)
+            capture.painting.start(work, [art] { return Painting{art, paintWrist(art)}; });
         auto& image = capture.image;
         create(image, artWidth(painted->art), artHeight(painted->art), true);
         context->UpdateSubresource(
@@ -334,6 +343,15 @@ struct UiRenderer::Impl {
         constants.crop = {surface.cropX / imageWidth, surface.cropY / imageHeight, w / imageWidth,
             h / imageHeight};
         constants.preview = {drop.left, drop.top, drop.right, drop.bottom};
+        const auto& course = surface.course;
+        if (surface.shape == Shape::Map && course.kind) {
+            constants.course = {course.fromX, course.fromY, course.toX, course.toY};
+            constants.compass.z = course.kind;
+        }
+        if (surface.shape == Shape::Bracer && capture.art && capture.art->pinMeters > 0) {
+            constants.compass.x = surface.needle.right;
+            constants.compass.y = -surface.needle.ahead;
+        }
         if (book)
             constants.tabs = {float(pointer.tab), capture.art ? float(1 + capture.art->page) : 0};
         // The relief on the map is shaded in ink already.
@@ -392,13 +410,37 @@ struct UiRenderer::Impl {
         context->UpdateSubresource(pipeline.constants.Get(), 0, nullptr, &constants, 0, 0);
     }
 
+    // Where vertex-stage layer selection is supported, feed one instance
+    // per eye directly to the rasterizer. Older devices expand in the GS.
+    void drawBoth(UINT count, UINT first = 0) {
+        if (pipeline.bothEyes)
+            context->Draw(count, first);
+        else
+            context->DrawInstanced(count, 2, first, 0);
+    }
+
     void drawPlane(const Capture& capture, const PanelConstants& constants, Pass pass) {
         upload(constants);
         context->IASetInputLayout(nullptr);
         context->VSSetShader(pipeline.planeVertex.Get(), nullptr, 0);
         context->PSSetShader(pass == Pass::Color ? pipeline.surface.Get() : nullptr, nullptr, 0);
         context->PSSetShaderResources(ImageSlot, 1, capture.image.source.GetAddressOf());
-        context->Draw(6, 0);
+        drawBoth(6);
+    }
+
+    void fadeEdges(PanelConstants constants, VignetteDraw fade) {
+        // Project a screen quad, retaining the actual inverse view projections
+        // for the pixel shader. Neither native nor panel depth is modified.
+        constants.panel = constants.eyeVP[0] = constants.eyeVP[1] = view({});
+        constants.dimensions = {2, 2};
+        constants.motion = {fade.forward.x, fade.forward.y, fade.forward.z, fade.opacity};
+        upload(constants);
+        context->OMSetRenderTargets(1, output.color.GetAddressOf(), nullptr);
+        context->OMSetDepthStencilState(pipeline.noDepth.Get(), 0);
+        context->IASetInputLayout(nullptr);
+        context->VSSetShader(pipeline.planeVertex.Get(), nullptr, 0);
+        context->PSSetShader(pipeline.vignette.Get(), nullptr, 0);
+        drawBoth(6);
     }
 
     void drawGear(
@@ -406,7 +448,7 @@ struct UiRenderer::Impl {
         const auto& buffer = gearBuffer(surface);
         if (!buffer.count)
             return;
-        if (const auto* baked = finishes.gear(surface.shape)) {
+        if (const auto* baked = pass == Pass::Color ? finishes.gear(surface.shape) : nullptr) {
             constants.mode.w = 1;
             ID3D11ShaderResourceView* views[] = {baked->colour.Get(), baked->surface.Get()};
             context->PSSetShaderResources(BakedSlot, 2, views);
@@ -416,14 +458,15 @@ struct UiRenderer::Impl {
         context->IASetVertexBuffers(0, 1, buffer.vertices.GetAddressOf(), &stride, &offset);
         context->IASetInputLayout(pipeline.gearLayout.Get());
         context->VSSetShader(pipeline.gearVertex.Get(), nullptr, 0);
-        context->PSSetShader(pipeline.surface.Get(), nullptr, 0);
+        auto* depth = constants.mode.z ? pipeline.visibility.Get() : nullptr;
+        context->PSSetShader(pass == Pass::Color ? pipeline.surface.Get() : depth, nullptr, 0);
         context->PSSetShaderResources(ImageSlot, 1, capture.image.source.GetAddressOf());
         // The prepass and controller use the single unsplit mesh. Only colour
         // rendering needs a resource change between differently finished goods.
         if (pass == Pass::Color && surface.finishes)
             drawGoods(*surface.finishes, buffer.count, constants);
         else
-            context->Draw(buffer.count, 0);
+            drawBoth(buffer.count);
     }
 
     // Draws the vertices in order, each span of them with its own texture.
@@ -438,7 +481,7 @@ struct UiRenderer::Impl {
                 upload(constants);
             }
             context->PSSetShaderResources(ItemSlot, 1, &texture);
-            context->Draw(end - drawn, drawn);
+            drawBoth(end - drawn, drawn);
             drawn = end;
         };
         for (const auto& span : spans) {
@@ -452,11 +495,37 @@ struct UiRenderer::Impl {
         drawTo(count, nullptr);
     }
 
+    void drawBands(
+        const UiSurface& plate, const Capture& capture, PanelConstants constants, Pass pass) {
+        // The same immutable mesh wraps either support point. Native arm
+        // depth hides the far sides, with no second input or UI surface.
+        static const UiSurface strap = [] {
+            UiSurface s;
+            s.shape = Shape::Item;
+            s.mesh = std::make_shared<const Mesh>(gear::buildBand());
+            return s;
+        }();
+        for (const auto& band : plate.bands) {
+            const auto d = band.size;
+            if (!uiBandValid(band))
+                continue;
+            constants.panel = inverse(view(band.pose));
+            for (unsigned row = 0; row < 3; ++row) {
+                constants.panel.m[row][0] *= d.x;
+                constants.panel.m[row][1] *= d.y;
+                constants.panel.m[row][2] *= d.z;
+            }
+            constants.dimensions = {1, 1};
+            drawGear(strap, capture, constants, pass);
+        }
+    }
+
     void drawPanel(const UiDraw& panel, const PanelConstants& eyes, bool sceneDepth, Pass pass) {
         const auto& capture = captures.at(panel.surface.captureId);
         PanelConstants constants = eyes;
-        constants.eye[0].w = pass == Pass::Visibility ? 1.f : 0.f;
         describePanel(constants, panel, capture, sceneDepth);
+        if (panel.surface.shape == Shape::Bracer && sceneDepth)
+            drawBands(panel.surface, capture, constants, pass);
         if (panel.surface.shape == Shape::Plane)
             drawPlane(capture, constants, pass);
         else
@@ -464,8 +533,8 @@ struct UiRenderer::Impl {
     }
 };
 
-UiRenderer::UiRenderer(ID3D11Device* device, std::launch work)
-    : impl_(std::make_unique<Impl>(device, work)) {}
+UiRenderer::UiRenderer(ID3D11Device* device, std::launch work, bool allowInstancing)
+    : impl_(std::make_unique<Impl>(device, work, allowInstancing)) {}
 
 UiRenderer::~UiRenderer() = default;
 
@@ -506,8 +575,8 @@ bool UiRenderer::ready() const {
         [&](const auto& entry) { return p.live(entry.second); });
 }
 
-bool UiRenderer::ready(uint64_t id) const {
-    return impl_->ready(id);
+bool UiRenderer::ready(uint64_t id, const WristState* controls) const {
+    return impl_->ready(id, controls);
 }
 
 void UiRenderer::draw(void (*invoke)(void*), void* argument) {
@@ -541,7 +610,8 @@ void UiRenderer::composite(ID3D11Texture2D* eyes, const Mat4 (&eyeVP)[2], const 
 }
 
 void UiRenderer::composite(ID3D11Texture2D* eyes, const Mat4 (&eyeVP)[2],
-    const std::vector<UiDraw>& panels, ID3D11ShaderResourceView* sceneDepth, const UiArms* arms) {
+    const std::vector<UiDraw>& panels, ID3D11ShaderResourceView* sceneDepth, const UiArms* arms,
+    VignetteDraw vignette) {
     auto& p = *impl_;
     for (const auto& panel : panels)
         if (panel.wrist && uiSurfaceValid(panel.surface))
@@ -552,7 +622,9 @@ void UiRenderer::composite(ID3D11Texture2D* eyes, const Mat4 (&eyeVP)[2],
             shown.push_back(&panel);
     if (p.output.texture.Get() != eyes)
         p.output = {};
-    if (shown.empty())
+    const bool dim = vignette.opacity > 0 && vignette.opacity <= 1
+        && std::abs(gearDot(vignette.forward, vignette.forward) - 1) < .004f;
+    if (shown.empty() && !dim)
         return;
     const SavedPipeline saved(p.context.Get());
     p.openOutput(eyes);
@@ -563,6 +635,12 @@ void UiRenderer::composite(ID3D11Texture2D* eyes, const Mat4 (&eyeVP)[2],
     // hidden behind them. The world itself is still traversed only once.
     p.bindOutputs(Impl::Pass::Visibility);
     p.bindPipeline(sceneDepth);
+    if (dim) {
+        p.fadeEdges(constants, vignette);
+        if (shown.empty())
+            return;
+        p.bindOutputs(Impl::Pass::Visibility);
+    }
     for (const auto* panel : shown)
         p.drawPanel(*panel, constants, sceneDepth != nullptr, Impl::Pass::Visibility);
     p.bindOutputs(Impl::Pass::Color);

@@ -6,6 +6,8 @@ namespace okvr {
 namespace {
 // Containers side by side are drawn a little smaller than one on its own.
 constexpr float tradeZoom = .86f;
+constexpr float packWidthMeters = .605f, gutter = .06f;
+constexpr float tradeSpacing = packWidthMeters * tradeZoom + gutter;
 // Gear stands nearer and higher than a native window.
 constexpr float gearDepth = -.18f, gearRaise = .19f;
 // Native windows opening over the strip of readouts stand clear of it.
@@ -37,18 +39,20 @@ Shape shapeOf(const UiSpace::Panel& p) {
     return p.is(OKVR_SURFACE_SLATE) ? Shape::Slate : Shape::Plane;
 }
 
+float nativeWidth(const OkvrUiSurfaceInfo& info, unsigned screenWidth) {
+    // As wide as its share of the screen, but never taller than arm's reach.
+    return std::min(std::clamp(float(info.width) / screenWidth * 1.3f, .28f, 1.3f),
+        .82f * info.width / info.height);
+}
+
 float widthOf(const UiSpace::Panel& p, const OkvrUiSurfaceInfo& info, unsigned screenWidth) {
     if (p.physical())
-        return .605f;
-    if (p.is(OKVR_SURFACE_BOOK))
-        return .53f;
+        return packWidthMeters;
     if (p.is(OKVR_SURFACE_MAP))
         return .76f;
     if (p.is(OKVR_SURFACE_SLATE))
         return .50f;
-    // As wide as its share of the screen, but never taller than arm's reach.
-    return std::min(std::clamp(float(info.width) / screenWidth * 1.3f, .28f, 1.3f),
-        .82f * info.width / info.height);
+    return nativeWidth(info, screenWidth);
 }
 
 bool onScreen(const OkvrUiSurfaceInfo& info, const OkvrFrameInput& input) {
@@ -84,20 +88,30 @@ Pose Desk::place(Pose head, float x, float depth, float raise) const {
     // Use heading once. Looking down at the belt should never spawn a
     // window in the floor, and head roll should not tip the desk.
     Pose result = compose(levelHead(head),
-        {{x, -.47f, -.86f - (depth + step * (int(reach) - 1))}, {-.247404f, 0, 0, .968912f}});
-    result.position.y += raise + step * (int(height) - 1);
+        {{x, -.47f, -.86f - (depth + step * (int(options.reach) - 1))},
+            {-.247404f, 0, 0, .968912f}});
+    result.position.y += raise + step * (int(options.height) - 1);
     return result;
 }
 
-Pose Desk::beside(Pose head, float side, float angle) const {
+Pose Desk::beside(Pose head, float side, float separation) const {
+    // Keep a hand's breadth between the pages, even at near reach. If a
+    // full-size native window needs more room, back up instead of wrapping
+    // the two objects around the player's shoulders.
+    constexpr float depth = -.16f, limit = .72f;
+    const float reach = -place({}, 0, depth).position.z;
+    const float radius = std::max(reach, .5f * separation / std::sin(limit));
+    const float angle = std::asin(.5f * separation / radius);
     head = levelHead(head);
     head.orientation = multiply(head.orientation, yaw(-side * angle));
-    return place(head, 0, -.16f, gearRaise);
+    return place(head, 0, depth + radius - reach, gearRaise);
 }
 
 Pose Desk::table(Pose head) const {
     constexpr float low = .06f, near = -.30f;
-    const Quat back{-.3907f, 0, 0, .9205f};
+    // Incline the far edge toward the reader. This keeps the top line of the
+    // legend legible without lifting the board into the line of sight.
+    const Quat back{-.2955202f, 0, 0, .9553365f};
     return compose(place(head, 0, near, low), {{}, back});
 }
 
@@ -129,6 +143,9 @@ void UiSpace::sync(const OkvrGameState& game, const OkvrFrameInput& input, bool 
     // The journal is where the map is opened from, so it is ready by then.
     if (game.atlas && (mapOpen_ || bookOpen_))
         board_.sync(*game.atlas, game.gamePaused != 0, work_);
+    const auto bearing = rendering && board_.pin && input.focused && game.frameId == input.frameId
+        ? bearingTo(*board_.pin, space_.toWorld(uiPose(input.head)), game.worldScale)
+        : Bearing{};
 
     for (auto& pair : panels)
         pair.second.published = false;
@@ -147,9 +164,15 @@ void UiSpace::sync(const OkvrGameState& game, const OkvrFrameInput& input, bool 
         refreshContents(p, game);
         if (rendering && p.custom())
             dress(p);
-        if (p.is(OKVR_SURFACE_WRIST))
+        if (rendering && p.art.book && bookPage_ == SquadPage && company_.mapCard())
+            p.art.pinMeters = bearing.meters;
+        if (p.is(OKVR_SURFACE_WRIST)) {
             placeWrist(p, game, input, rendering);
-        else if (p.is(OKVR_SURFACE_SPEECH))
+            if (rendering) {
+                p.art.pinMeters = p.art.inspect ? -1 : bearing.meters;
+                p.surface.needle = p.art.inspect ? UiSurface::Needle{} : bearing.needle;
+            }
+        } else if (p.is(OKVR_SURFACE_SPEECH))
             placeSpeech(p, info, input);
         else {
             placeStanding(p, info, input);
@@ -162,8 +185,11 @@ void UiSpace::sync(const OkvrGameState& game, const OkvrFrameInput& input, bool 
         }
         if (p.is(OKVR_SURFACE_MAP)) {
             p.surface.visible = p.surface.visible && board_.land();
-            if (rendering)
+            if (rendering) {
+                p.art.pinMeters = bearing.meters;
+                p.surface.course = board_.course();
                 pieces = board_.standing(p.surface);
+            }
         }
     }
     dropUnpublished();
@@ -173,6 +199,8 @@ void UiSpace::sync(const OkvrGameState& game, const OkvrFrameInput& input, bool 
 }
 
 void UiSpace::changeWorld(const OkvrGameState& game, bool world) {
+    if (!game.inGame || game.loading)
+        board_.leaveWorld();
     if (world != inWorld_ || (world && character_ != game.characterId)) {
         // The journal and the map are where you change squad or body, so they
         // stay open while the view moves, which takes a few frames.
@@ -206,6 +234,7 @@ void UiSpace::startOver() {
     target = grabbed_ = inspectedWrist_ = 0;
     pulledKind_ = pressedKey_ = 0;
     hudOpen_ = bookOpen_ = mapOpen_ = false;
+    company_ = {};
     board_.held = {};
     lift_ = {};
     ++group_;
@@ -264,13 +293,18 @@ void UiSpace::syncRoster(const OkvrGameState& game) {
     if (!game.roster || !game.roster->revision
         || !okvr_pack::same(game.roster->owner, game.characterKey)) {
         company_ = {};
+        board_.held = {};
         return;
     }
     const auto before = company_.roster;
-    if (before && before->revision == game.roster->revision)
+    const bool sameGroup = before && before->company == game.roster->company
+        && okvr_pack::same(before->owner, game.roster->owner);
+    if (sameGroup && before->revision == game.roster->revision)
         return;
     company_.roster = std::make_shared<OkvrRosterState>(*game.roster);
-    if (!before || before->company != game.roster->company) {
+    if (!sameGroup) {
+        if (!before || !okvr_pack::same(before->owner, game.roster->owner))
+            company_.squad = OKVR_SQUADS;
         company_.regroup();
         board_.held = {};
     }
@@ -293,7 +327,7 @@ void UiSpace::syncTrade(const OkvrGameState& game, const Menu& menu, Pose head) 
     for (auto& pair : panels) {
         Panel& p = pair.second;
         if (p.is(OKVR_SURFACE_PACK) && !p.carried && !pulling(p)) {
-            p.world = space_.toWorld(desk_.beside(head, -1));
+            p.world = space_.toWorld(desk_.beside(head, -1, tradeSpacing));
             p.zoom = tradeZoom;
         }
     }
@@ -367,9 +401,10 @@ Pose UiSpace::openingPlace(const OkvrGameState& game, const OkvrUiSurfaceInfo& i
     case OKVR_SURFACE_WRIST:
         return desk_.place(head, 0, 0);
     case OKVR_SURFACE_TRADE:
-        return desk_.beside(head, 1);
+        return desk_.beside(head, 1, tradeSpacing);
     case OKVR_SURFACE_PACK:
-        return trading_ ? desk_.beside(head, -1) : desk_.place(head, 0, gearDepth, gearRaise);
+        return trading_ ? desk_.beside(head, -1, tradeSpacing)
+                        : desk_.place(head, 0, gearDepth, gearRaise);
     case OKVR_SURFACE_BOOK:
         return desk_.place(head, 0, gearDepth, gearRaise);
     case OKVR_SURFACE_MAP:
@@ -384,7 +419,7 @@ Pose UiSpace::openingPlace(const OkvrGameState& game, const OkvrUiSurfaceInfo& i
         const float depth = float(windows++) * .025f;
         // A full window asked for from the journal opens next to it.
         if (bookOpen_ && !wrist.pack && !trading_ && uiPoseValid(head))
-            return besideJournal(head);
+            return besideJournal(head, nativeWidth(info, input.width));
         return desk_.place(head, x, depth, hudOpen_ ? aboveHud : 0.f);
     }
     default:
@@ -392,13 +427,14 @@ Pose UiSpace::openingPlace(const OkvrGameState& game, const OkvrUiSurfaceInfo& i
     }
 }
 
-Pose UiSpace::besideJournal(Pose head) {
+Pose UiSpace::besideJournal(Pose head, float windowWidth) {
+    const float gap = (windowWidth + options().bookWidthMeters()) * .5f + gutter;
     for (auto& pair : panels) {
         Panel& p = pair.second;
         if (p.is(OKVR_SURFACE_BOOK) && !p.carried && !pulling(p) && grabbed_ != pair.first)
-            p.world = space_.toWorld(desk_.beside(head, -1));
+            p.world = space_.toWorld(desk_.beside(head, -1, gap));
     }
-    return desk_.beside(head, 1, .50f);
+    return desk_.beside(head, 1, gap);
 }
 
 // Journal and pack each have a seat, journal on the left. Only something
@@ -413,11 +449,12 @@ void UiSpace::seat(Panel& opening, Pose head) {
             || pulling(other) || grabbed_ == pair.first)
             continue;
         const float side = book ? -1.f : 1.f;
-        const Pose next = desk_.beside(head, side);
+        const float gap = (packWidthMeters + options().bookWidthMeters()) * .5f + gutter;
+        const Pose next = desk_.beside(head, side, gap);
         const Vec3 apart = space_.fromWorld(other.world).position - next.position;
         opening.world = space_.toWorld(next);
-        if (gearDot(apart, apart) < .55f * .55f)
-            other.world = space_.toWorld(desk_.beside(head, -side));
+        if (gearDot(apart, apart) < gap * gap)
+            other.world = space_.toWorld(desk_.beside(head, -side, gap));
     }
 }
 
@@ -515,9 +552,7 @@ void UiSpace::dress(Panel& p) const {
     if (art.book) {
         art.company = company_;
         art.page = bookPage_;
-        art.arms = bracersWorn_;
-        art.reach = desk_.reach;
-        art.height = desk_.height;
+        art.rig = options();
         art.carried = p.carried;
     }
     if (p.is(OKVR_SURFACE_SLATE))
@@ -547,7 +582,7 @@ void UiSpace::placeWrist(
     // Turning the arm back or looking away folds the board under the arm again.
     // A sword arm keeps it there.
     const Pose head = uiPose(input.head);
-    const bool worn = (bracersWorn_ & (1u << p.arm)) && !(weaponDrawn_ && p.arm == 1);
+    const bool worn = (options().arms & (1u << p.arm)) && !(weaponDrawn_ && p.arm == 1);
     const bool solved = worn && uiPoseValid(head) && bracerPose(game, input, p.arm, s);
     p.presented = solved && wristInView(head, s.pose, p.presented);
     if (!solved) {
@@ -556,8 +591,14 @@ void UiSpace::placeWrist(
     }
     s.visible = p.unfolded > 0;
     p.wristPublished = p.presented && p.unfolded == 1;
-    if (s.visible)
+    if (s.visible) {
         s.pose = foldedBracer(s.pose, s.widthMeters, p.unfolded);
+        for (auto& band : s.bands)
+            band.size.x *= p.unfolded;
+    } else {
+        for (auto& band : s.bands)
+            band = {};
+    }
 }
 
 // Over the speaker, facing the listener, and as readable across a square as
@@ -589,7 +630,9 @@ void UiSpace::placeStanding(
     Panel& p, const OkvrUiSurfaceInfo& info, const OkvrFrameInput& input) const {
     auto& s = p.surface;
     s.shape = shapeOf(p);
-    s.widthMeters = widthOf(p, info, input.width) * p.zoom;
+    const float width =
+        p.is(OKVR_SURFACE_BOOK) ? options().bookWidthMeters() : widthOf(p, info, input.width);
+    s.widthMeters = width * p.zoom;
     s.heightMeters = s.widthMeters * uiHeight(s) / uiWidth(s);
     s.pose = p.carried ? p.carriedPose : space_.fromWorld(p.world);
     s.visible = true;
@@ -659,6 +702,8 @@ void UiSpace::dropUnpublished() {
             continue;
         }
         const uint64_t id = i->first;
+        if (target == id)
+            target = 0;
         if (grabbed_ == id)
             grabbed_ = 0;
         if (inspectedWrist_ == id)
@@ -710,10 +755,11 @@ void UiSpace::recall(Pose head) {
         p.carried = false;
         p.zoom = 1;
         if (p.container() && trading_) {
-            p.world = space_.toWorld(desk_.beside(head, pack ? -1.f : 1.f));
+            p.world = space_.toWorld(desk_.beside(head, pack ? -1.f : 1.f, tradeSpacing));
             p.zoom = tradeZoom;
         } else if ((book || pack) && bookOpen_ && wrist.pack) {
-            p.world = space_.toWorld(desk_.beside(head, book ? -1.f : 1.f));
+            const float gap = (packWidthMeters + options().bookWidthMeters()) * .5f + gutter;
+            p.world = space_.toWorld(desk_.beside(head, book ? -1.f : 1.f, gap));
         } else if (p.is(OKVR_SURFACE_MAP)) {
             p.world = space_.toWorld(desk_.table(head));
         } else if (book || pack) {

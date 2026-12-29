@@ -113,18 +113,18 @@ public:
     }
 };
 
-void north(Plate& p) {
-    const float x = landBox.x + landBox.w - 52.f, y = landBox.y + 100.f;
-    penLine(p, {x, y + 34}, {x, y - 30}, 6, ink);
-    penCurve(p, {{x - 15, y - 8}, {x, y - 32}, {x + 15, y - 8}}, 6, ink);
-    p.stamp(int(x) - 40, int(y) - 56, 80, 44, L"N", ink);
-}
+constexpr SheetPoint rose{landBox.x + landBox.w - 85.f, landBox.y + 126.f};
 
 void landscape(Plate& p, const WristState& s) {
     const MapSheet& map = *s.map;
     wash(p, map.land->tint);
     const SquadView& company = s.company;
     Lettering lettering(p);
+    lettering.keepClear(rose, 83);
+    if (map.pin && landBox.contains(int(map.pin->x), int(map.pin->y))) {
+        shade(p, *map.pin);
+        lettering.keepClear(*map.pin, 32);
+    }
     for (unsigned i = 0; i < pieceCount; ++i) {
         const MapMark& mark = map.marks[i];
         if (mark.shown && mark.travelling)
@@ -145,16 +145,74 @@ void landscape(Plate& p, const WristState& s) {
             lettering.keepClear(view.place(town.x, town.z), town.detail ? 16 : 27);
     for (unsigned i = 0; i < company.squads(); ++i)
         if (map.marks[i].shown)
-            lettering.name(map.marks[i].at, 50, wide(company.roster->squads[i]), 32, oxide);
+            lettering.name(map.marks[i].at, 50, wide(company.roster->squads[i]), 39, oxide);
     for (const auto& town : *map.land->towns)
         if (town.detail <= view.step)
             lettering.name(view.place(town.x, town.z), town.detail ? 24 : 36, wide(town.name),
-                town.detail ? 27 : 32, ink);
-    north(p);
+                town.detail ? 34 : 40, ink);
+    compassRose(p, {rose.x, rose.y});
 }
 
-std::wstring muster(size_t people) {
-    return people == 1 ? L"One of you" : std::to_wstring(people) + L" people";
+void guidance(Plate& p, const WristState& s) {
+    const auto& map = *s.map;
+    const SlateBox line{legendLeft, 882, legendWidth, 74};
+    const auto cue = [&](const std::wstring& words, COLORREF color) {
+        stampText(p, line, words, 42, color, false);
+    };
+    switch (map.intent) {
+    case MapIntent::Mark:
+        return cue(L"RELEASE TO PIN", oxide);
+    case MapIntent::Walk:
+        return cue(L"SEND " + std::to_wstring(map.travellers) + L" HERE", oxide);
+    case MapIntent::Follow:
+        return cue(L"FOLLOW ME", moss);
+    case MapIntent::Select:
+        return cue(L"DRAG TO SEND", ink);
+    case MapIntent::Cancel:
+        return cue(L"NO ORDER", faded);
+    case MapIntent::None:
+        break;
+    }
+    if (map.pin) {
+        stampText(p, {legendLeft, 882, 240, 74}, rangeLabel(s.pinMeters), 48, oxide, false);
+        orderKey(p, mapClearBox, L"CLEAR", true, true, s.hover == MapClear);
+    } else
+        cue(L"TAP LAND TO PIN", ink);
+}
+
+void names(Plate& p, const WristState& s) {
+    const SquadView& company = s.company;
+    const auto people = company.people(company.squad);
+    const bool more = people.size() > mapRows;
+    const unsigned start = company.mapSpread * mapRows;
+    const unsigned end = std::min(start + mapRows, unsigned(people.size()));
+    const int width = more ? 245 : legendWidth;
+    if (company.squad < company.squads()) {
+        p.text(legendLeft, 134, width, 58, wide(company.roster->squads[company.squad]), 52, oxide);
+        std::wstring line = people.size() == 1 ? L"One of you" : std::to_wstring(people.size()) + L" people";
+        if (more) {
+            line = std::to_wstring(start + 1) + L"-" + std::to_wstring(end) + L" of "
+                + std::to_wstring(people.size());
+            pageKey(p, mapMoreBox, L"MORE", s.hover == MorePeople);
+        }
+        if (company.picked.any())
+            line = std::to_wstring(company.picked.count()) + L" picked";
+        p.text(legendLeft, 188, width, 40, line, 37, ink);
+    }
+    for (unsigned i = start; i < end; ++i) {
+        const unsigned member = people[i];
+        musterRow(p, mapMemberBox(i - start), company.roster->members[member],
+            {company.isOwner(member), company.picked[member], company.carried == int(member),
+                s.hover == MemberKey + member});
+    }
+    if (people.size() <= 2 && company.picked.none()) {
+        const wchar_t* note = s.map->pin
+            ? L"Turn your palm up. The red needle points to your pin."
+            : firstLiving(company) < 0
+            ? L"Mark a place on the map to find it by your wrist compass."
+            : L"Drag a name or a piece to send them. Drop it on your hat to follow you.";
+        p.fit(legendLeft + 8, 432, legendWidth - 16, 211, note, 44, 34, ink, 0);
+    }
 }
 
 void legend(Plate& p, const WristState& s) {
@@ -162,18 +220,7 @@ void legend(Plate& p, const WristState& s) {
     stampText(p, {legendLeft, 40, 236, 76}, L"THE MAP", 52, oxide, false);
     stampText(p, mapStowBox, L"FOLD", 44, oxide, true);
     ringed(p, mapStowBox, s.hover == Stow);
-    const auto people = company.people(company.squad);
-    if (company.squad < company.squads()) {
-        p.text(legendLeft, 134, legendWidth, 58, wide(company.roster->squads[company.squad]), 50,
-            oxide);
-        p.text(legendLeft, 188, legendWidth, 40, muster(people.size()), 34, faded);
-    }
-    for (unsigned row = 0; row < std::min<size_t>(mapRows, people.size()); ++row) {
-        const unsigned member = people[row];
-        musterRow(p, mapMemberBox(row), company.roster->members[member],
-            {company.isOwner(member), company.picked[member], company.carried == int(member),
-                s.hover == MemberKey + member});
-    }
+    names(p, s);
     const bool usable = firstLiving(company) >= 0;
 
     const struct {
@@ -184,10 +231,9 @@ void legend(Plate& p, const WristState& s) {
     for (const auto& key : orders)
         orderKey(p, key.box, orderName(key.order), company.allHave(key.order), usable,
             s.hover == OrderKey + key.order);
-    orderKey(p, mapBecomeBox, L"BE THEM", false, usable, s.hover == BecomeKey);
+    orderKey(p, mapBecomeBox, L"BE THEM", false, mapCandidate(company) >= 0, s.hover == BecomeKey);
     orderKey(p, mapJournalBox, L"JOURNAL", false, true, s.hover == Squad);
-    p.text(legendLeft + 4, 880, legendWidth, 38, L"Put a piece where they should go,", 30, faded);
-    p.text(legendLeft + 4, 916, legendWidth, 38, L"or beside yours to follow you.", 30, faded);
+    guidance(p, s);
     orderKey(p, mapFarBox, L"FARTHER", false, s.page > 0, s.hover == MapFar);
     orderKey(p, mapNearBox, L"NEARER", false, s.page + 1 < MapView::steps, s.hover == MapNear);
 }

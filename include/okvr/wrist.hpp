@@ -3,6 +3,7 @@
 #include "game_bridge.h"
 #include "map_sheet.hpp"
 #include "pack.hpp"
+#include "rig_options.hpp"
 #include "slate.hpp"
 #include "squad_page.hpp"
 #include <algorithm>
@@ -35,10 +36,18 @@ enum GearAction : unsigned {
     Speed5,
     Map,
     MapNear,
-    MapFar
+    MapFar,
+    MapPin,
+    MapClear,
+    Reading,
+    Snap,
+    Vibration,
+    Vignette,
+    RoadTime,
+    AdjustGear
 };
 
-static_assert(MapFar < unsigned(OrderKey), "The squad's keys follow the others");
+static_assert(AdjustGear < unsigned(OrderKey), "The squad's keys follow the others");
 
 enum BookPage : unsigned { BodyPage, SkillPage, SquadPage, TimePage, RigPage, HelpPage, bookPages };
 
@@ -64,14 +73,23 @@ inline unsigned packHit(int x, int y, const PackLayout* layout) {
 // Drawing and touch share these key orders and boxes.
 constexpr unsigned wristKeys[] = {Recall, OKVR_PACK, Guide, OKVR_PAUSE};
 constexpr unsigned timeKeys[] = {OKVR_PAUSE, Speed1, Speed2, Speed5};
-constexpr unsigned rigKeys[] = {ArmLeft, ArmRight, Carry, Reach, Height, Recall};
+constexpr SlateBox travelTimeBox{771, 366, 302, 104};
+constexpr unsigned travelKeys[] = {Body, OKVR_PACK, AdjustGear};
+
+constexpr SlateBox travelBox(unsigned i) {
+    return {771 + 210 * int(i), 497, 198, 90};
+}
+
+constexpr unsigned rigKeys[] = {
+    ArmLeft, ArmRight, Carry, Reading, Vibration, Reach, Height, Snap, Vignette, Recall};
 
 constexpr int keyLeft(int i) {
     return 24 + 232 * i;
 }
 
 constexpr int keyWidth = 216;
-constexpr int rigTop = 166, rigPitch = 188, rigRows = 3;
+constexpr int rigTop = 144, rigPitch = 122, rigRows = 5;
+static_assert(sizeof(rigKeys) / sizeof(*rigKeys) == 2 * rigRows, "Two leaves of settings");
 
 inline unsigned wristHit(int x, int y) {
     if (y < 432)
@@ -114,7 +132,15 @@ inline unsigned rigPageHit(int x, int y) {
 inline unsigned bookHit(int x, int y, unsigned page, const SquadView& company = {}) {
     switch (page) {
     case SquadPage: {
-        if (mapKeyBox.contains(x, y))
+        if (company.solo()) {
+            if (travelTimeBox.contains(x, y))
+                return RoadTime;
+            for (unsigned i = 0; i < std::size(travelKeys); ++i)
+                if (travelBox(i).contains(x, y))
+                    return travelKeys[i];
+        } else if (mapKeyBox.contains(x, y))
+            return Map;
+        if (mapCardBox.contains(x, y) && company.mapCard())
             return Map;
         const unsigned key = company.hit(x, y);
         return key ? key : bookFrameHit(x, y);
@@ -136,7 +162,12 @@ inline int firstLiving(const SquadView& company) {
     return -1;
 }
 
-inline unsigned mapHit(int x, int y, unsigned step, const SquadView& company) {
+// An explicit selection must never fall back to an unrelated body.
+inline int mapCandidate(const SquadView& company) {
+    return company.picked.any() ? company.candidate() : firstLiving(company);
+}
+
+inline unsigned mapHit(int x, int y, unsigned step, const SquadView& company, bool pinned) {
     if (mapStowBox.contains(x, y))
         return Stow;
     if (mapNearBox.contains(x, y))
@@ -145,17 +176,25 @@ inline unsigned mapHit(int x, int y, unsigned step, const SquadView& company) {
         return step ? unsigned(MapFar) : 0;
     if (mapJournalBox.contains(x, y))
         return Squad;
+    if (landBox.contains(x, y))
+        return MapPin;
+    if (pinned && mapClearBox.contains(x, y))
+        return MapClear;
     const auto people = company.people(company.squad);
-    for (unsigned row = 0; row < std::min<size_t>(mapRows, people.size()); ++row)
-        if (mapMemberBox(row).contains(x, y))
-            return MemberKey + people[row];
+    if (people.size() > mapRows && mapMoreBox.contains(x, y))
+        return MorePeople;
+    for (unsigned row = 0; row < mapRows; ++row) {
+        const unsigned i = company.mapSpread * mapRows + row;
+        if (i < people.size() && mapMemberBox(row).contains(x, y))
+            return MemberKey + people[i];
+    }
     if (firstLiving(company) < 0)
         return 0;
     if (mapFollowBox.contains(x, y))
         return OrderKey + OKVR_ORDER_FOLLOW;
     if (mapHoldBox.contains(x, y))
         return OrderKey + OKVR_ORDER_HOLD;
-    return mapBecomeBox.contains(x, y) ? unsigned(BecomeKey) : 0;
+    return mapBecomeBox.contains(x, y) && mapCandidate(company) >= 0 ? unsigned(BecomeKey) : 0;
 }
 
 // What both open containers show about a trade.
@@ -183,6 +222,7 @@ struct Lot {
 // changes in the simulation should never require a texture upload.
 struct WristState {
     int blood = -1, hunger = -1;
+    int pinMeters = -1; // Rounded for lettering. The needle itself moves every frame.
     std::array<int, 4> limbs{{-1, -1, -1, -1}};
     std::shared_ptr<const PackModel> lining;
     std::shared_ptr<const SlateLayout> slate;
@@ -195,22 +235,32 @@ struct WristState {
 
     int item = -1;
     okvr_pack::Fit fit = okvr_pack::Unavailable;
-    unsigned arms = 3, reach = 1, height = 1;
+    RigOptions rig;
     bool carried{};
     unsigned hover{}, down{}, page{};
     bool pack{}, stats{}, paused{}, hud{}, hasHud{}, guide{}, inspect{}, book{};
 
     bool operator==(const WristState& b) const {
-        return arms == b.arms && reach == b.reach && height == b.height && carried == b.carried
-            && slate == b.slate && sameMap(b) && trade == b.trade && receiving == b.receiving
-            && lot == b.lot && company == b.company && speed == b.speed && lining == b.lining
-            && item == b.item && fit == b.fit && limbs == b.limbs && blood == b.blood
-            && hunger == b.hunger && hover == b.hover && down == b.down && pack == b.pack
-            && stats == b.stats && paused == b.paused && hud == b.hud && hasHud == b.hasHud
-            && guide == b.guide && inspect == b.inspect && page == b.page && book == b.book;
+        return pinMeters == b.pinMeters && rig == b.rig && carried == b.carried && slate == b.slate
+            && sameMap(b) && trade == b.trade && receiving == b.receiving && lot == b.lot
+            && company == b.company && speed == b.speed && lining == b.lining && item == b.item
+            && fit == b.fit && limbs == b.limbs && blood == b.blood && hunger == b.hunger
+            && hover == b.hover && down == b.down && pack == b.pack && stats == b.stats
+            && paused == b.paused && hud == b.hud && hasHud == b.hasHud && guide == b.guide
+            && inspect == b.inspect && page == b.page && book == b.book;
     }
 
     bool operator!=(const WristState& b) const { return !(*this == b); }
+
+    // A repaint for a highlight or a number leaves the controls usable.
+    // Changing a page, a reply or the people an order affects does not.
+    bool sameControls(const WristState& b) const {
+        if (book != b.book || page != b.page || slate != b.slate || bool(map) != bool(b.map))
+            return false;
+        if (map && (map->land != b.map->land || bool(map->pin) != bool(b.map->pin)))
+            return false;
+        return (!map && !(book && page == SquadPage)) || company.sameList(b.company);
+    }
 
 private:
     bool sameMap(const WristState& b) const {

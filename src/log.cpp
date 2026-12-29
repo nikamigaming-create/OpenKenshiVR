@@ -3,6 +3,7 @@
 #include <cstdio>
 #include <cstdarg>
 #include <mutex>
+#include <share.h>
 #include "okvr/log.hpp"
 
 namespace okvr {
@@ -18,8 +19,8 @@ void log(const char* format, ...) {
     OutputDebugStringA("\n");
     char path[32768];
     auto n = GetEnvironmentVariableA("OKVR_LOG", path, sizeof(path));
-    FILE* file = nullptr;
-    fopen_s(&file, n && n < sizeof(path) ? path : "OpenKenshiVR.log", "a");
+    // Reading a live log must not drop samples when the writer reopens it.
+    FILE* file = _fsopen(n && n < sizeof(path) ? path : "OpenKenshiVR.log", "a", _SH_DENYNO);
     if (file) {
         fprintf(file, "%llu %s\n", GetTickCount64(), text);
         fclose(file);

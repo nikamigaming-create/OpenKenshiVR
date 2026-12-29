@@ -28,7 +28,7 @@ int main() {
             require(!timing.begin(context.Get(), frame + 100),
                 "Nested measurement corrupted the open query");
             timing.openGpu(context.Get());
-            timing.end(context.Get(), true, true);
+            timing.end(context.Get(), true, true, {frame, frame * 3, 4, frame % 2});
         }
         require(!timing.begin(context.Get(), 9) && timing.omitted() == 1,
             "Full ring must omit measurement without waiting");
@@ -42,6 +42,9 @@ int main() {
             }
             require(sample.frame == ++count, "Query results lost frame provenance/order");
             require(sample.inGame && sample.submitted, "Scene/submission provenance lost");
+            require(sample.draws.world == count && sample.draws.screen == count * 3
+                    && sample.draws.shared == 4 && sample.draws.compilations == count % 2,
+                "Draw counts belong to a different frame");
             require(std::isfinite(sample.cpuRenderSubmitMs) && sample.cpuRenderSubmitMs >= 0,
                 "Invalid CPU interval");
             require(
