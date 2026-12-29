@@ -190,8 +190,8 @@ def checked_source(name, read, size, regular):
     return data
 
 
-def git_dependency(name, revision):
-    command = ['git', '-C', str(ROOT / '.deps' / name)]
+def git_dependency(name, revision, checkout=None):
+    command = ['git', '-C', str(checkout or ROOT / '.deps' / name)]
     head = subprocess.check_output(command + ['rev-parse', 'HEAD']).decode().strip()
     dirty = subprocess.check_output(command + ['status', '--porcelain', '--untracked-files=all'])
     if head != revision or dirty:

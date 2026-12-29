@@ -4,6 +4,8 @@ on:
   push:
   pull_request:
   workflow_dispatch:
+  schedule:
+    - cron: '23 4 * * *'
 permissions:
   contents: read
 jobs:
@@ -20,6 +22,7 @@ jobs:
       - run: python3 tests/candidate_package_tests.py
       - run: python3 tools/package_source.py dist/OpenKenshiVR-source.zip
   windows:
+    needs: source
     runs-on: windows-2022
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -36,3 +39,17 @@ jobs:
         run: python tests/capture_motion_tests.py
       - name: Verify experimental candidate receipts, manifests and source boundaries
         run: python tests/candidate_package_tests.py
+      - name: Package audited source and tested developer binaries
+        if: github.event_name != 'pull_request'
+        run: |
+          python tools/package_source.py dist/OpenKenshiVR-source.zip
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python tools/package_host.py
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: github.event_name != 'pull_request'
+        with:
+          name: OpenKenshiVR-dev-win64-${{ github.sha }}
+          path: dist/host.zip
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
