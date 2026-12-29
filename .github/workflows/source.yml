@@ -45,11 +45,10 @@ jobs:
           python tools/package_source.py dist/OpenKenshiVR-source.zip
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python tools/package_host.py
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: github.event_name != 'pull_request'
         with:
-          name: OpenKenshiVR-dev-win64-${{ github.sha }}
-          path: dist/host.zip
+          path: dist/OpenKenshiVR-dev-win64-${{ github.sha }}.zip
+          archive: false
           if-no-files-found: error
-          compression-level: 0
           retention-days: 14

@@ -25,7 +25,7 @@
 
 [Open GitHub Actions →](https://github.com/nikamigaming-create/OpenKenshiVR/actions/workflows/source.yml?query=branch%3Amain) Sign in, pick a successful run and download **OpenKenshiVR-dev-win64** under **Artifacts**. Builds run on each push and nightly at 04:23 UTC. Downloads expire after 14 days.
 
-Inside `host.zip` you’ll find the Windows host DLL, OpenXR probe, shader audit tool and matching sources. **This is a developer build.** Running it in Kenshi also requires the [VC100 game adapter and gear](docs/development.md).
+The ZIP contains the Windows host DLL, OpenXR probe, shader audit tool and matching sources. **This is a developer build.** Running it in Kenshi also requires the [VC100 game adapter and gear](docs/development.md).
 
 <details>
 <summary><strong>Build and test locally</strong></summary>

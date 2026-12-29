@@ -28,7 +28,8 @@ def main():
         'Use okvr_probe.exe with a D3D11 OpenXR runtime. See docs/development.md in the source ZIP.\n'
         'Game adapter and gear omitted. This build cannot be installed in Kenshi.\n'
     ).encode()
-    print(write_archive(ROOT / 'dist/host.zip', files, {
+    output = ROOT / 'dist' / f'OpenKenshiVR-dev-win64-{revision}.zip'
+    print(write_archive(output, files, {
         'gitCommit': revision, 'dependencies': dependencies,
         'scope': 'experimental modern Windows host only'
     }, 'MANIFEST.json'))
